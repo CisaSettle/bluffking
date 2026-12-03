@@ -80,6 +80,15 @@ impl BonusConfig {
     pub fn valid(self) -> bool {
         self.straight_flush <= MAX_BONUS_ANTES && self.leopard <= MAX_BONUS_ANTES
     }
+
+    /// The multipliers a hand pays: a room opened before the cap keeps its
+    /// stored config across restarts, so settlement applies the cap itself.
+    pub fn capped(self) -> Self {
+        Self {
+            straight_flush: self.straight_flush.min(MAX_BONUS_ANTES),
+            leopard: self.leopard.min(MAX_BONUS_ANTES),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -476,7 +485,8 @@ impl Hand {
         let mult = if self.cfg.five_pick {
             0
         } else {
-            self.cfg.bonus.straight_flush.max(self.cfg.bonus.leopard)
+            let bonus = self.cfg.bonus.capped();
+            bonus.straight_flush.max(bonus.leopard)
         };
         let bonus = self.cfg.ante.saturating_mul(mult);
         Some(p.contributed.saturating_add(bonus).min(p.stack_start))
@@ -841,8 +851,8 @@ impl Hand {
                 // 五选三 pays no bonus, whatever an open room was created with.
                 _ if self.cfg.five_pick => 0,
                 _ if self.players[*winner].value.wild && !self.cfg.wild_bonus => 0,
-                Category::StraightFlush => self.cfg.bonus.straight_flush,
-                Category::Leopard => self.cfg.bonus.leopard,
+                Category::StraightFlush => self.cfg.bonus.capped().straight_flush,
+                Category::Leopard => self.cfg.bonus.capped().leopard,
                 _ => 0,
             };
             let behind = {
