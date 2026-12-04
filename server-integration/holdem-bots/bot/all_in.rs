@@ -24,6 +24,35 @@ pub struct AllInPublic {
     /// Posted big-blind ante is shared dead money, not a personal pot cap.
     pub shared_ante: Option<(u8, u32)>,
     pub squid: Option<SquidPublic>,
+    pub mushrooms: Option<MushroomPublic>,
+}
+
+/// Planted chips the small blind takes by winning the main pot alone.
+#[derive(Debug, Clone)]
+pub struct MushroomPublic {
+    pub small_blind: u8,
+    pub planted: Vec<(u8, u32)>,
+}
+
+impl MushroomPublic {
+    /// The hero's result when `winner` is the main pot's sole winner.
+    pub(super) fn value(&self, hero: u8, winner: Option<u8>) -> f64 {
+        if winner != Some(self.small_blind) {
+            return 0.0;
+        }
+        let chips = |own: bool| -> f64 {
+            self.planted
+                .iter()
+                .filter(|(seat, _)| (*seat == hero) == own)
+                .map(|(_, chips)| f64::from(*chips))
+                .sum()
+        };
+        if hero == self.small_blind {
+            chips(false)
+        } else {
+            -chips(true)
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -146,7 +175,7 @@ fn range_width(ctx: &DecisionContext<'_>, model: &OpponentModel<'_>, seat: &Seat
     if ctx.last_aggressor_seat == Some(seat.seat) {
         width = adapt::range_width(width, ctx.line_pressure);
     }
-    width
+    width.max(mushroom::raise_width(ctx, seat.seat))
 }
 
 /// Share of an opponent's modelled range left as any two cards, whatever its
@@ -867,18 +896,31 @@ pub(super) fn defend(
     model: &OpponentModel<'_>,
 ) -> Option<PlayerAction> {
     let public = ctx.all_in_public.as_ref()?;
-    if ctx.to_call.0 == 0
-        || !ctx.table.is_known()
-        || ctx.table.seats.len() > 9
-        || !ctx
-            .table
-            .seats
-            .iter()
-            .any(|s| s.seat != ctx.seat && !s.folded && s.all_in)
-    {
+    if ctx.to_call.0 == 0 || !ctx.table.is_known() || ctx.table.seats.len() > 9 {
         return None;
     }
-    let seats = ctx.table.seats;
+    let mut seats = ctx.table.seats.to_vec();
+    let mut current_bet = ctx.current_bet.0;
+    let mut to_call = ctx.to_call.0;
+    let mut pot = ctx.pot.0;
+    // A wager that leaves its bettor committed is priced as the all-in it is
+    // about to become: one chip behind must not change the answer.
+    let mut committed = None;
+    if !seats
+        .iter()
+        .any(|s| s.seat != ctx.seat && !s.folded && s.all_in)
+    {
+        let bettor = mushroom::committed_bettor(ctx)?;
+        let s = seats.iter_mut().find(|s| s.seat == bettor)?;
+        let behind = std::mem::take(&mut s.stack);
+        s.committed_this_street = s.committed_this_street.checked_add(behind)?;
+        s.all_in = true;
+        current_bet = current_bet.max(s.committed_this_street);
+        to_call = current_bet.saturating_sub(ctx.committed_this_street.0);
+        pot = pot.checked_add(behind)?;
+        committed = Some((bettor, behind));
+    }
+    let seats = seats.as_slice();
     let hero = seats.iter().position(|s| s.seat == ctx.seat)?;
     let paid: Option<Vec<u32>> = seats
         .iter()
@@ -887,11 +929,11 @@ pub(super) fn defend(
                 .contributions
                 .iter()
                 .find(|(seat, _)| *seat == s.seat)
-                .map(|(_, n)| *n)
+                .map(|(_, n)| *n + committed.map_or(0, |(b, behind)| if b == s.seat { behind } else { 0 }))
         })
         .collect();
     let mut paid = paid?;
-    if paid.iter().map(|p| u64::from(*p)).sum::<u64>() != u64::from(ctx.pot.0) {
+    if paid.iter().map(|p| u64::from(*p)).sum::<u64>() != u64::from(pot) {
         return None;
     }
     let ante = if let Some((payer, amount)) = public.shared_ante {
@@ -901,7 +943,7 @@ pub(super) fn defend(
     } else {
         0
     };
-    let call = ctx.to_call.0.min(ctx.stack_chips);
+    let call = to_call.min(ctx.stack_chips);
     let mut called = paid.clone();
     called[hero] = called[hero].checked_add(call)?;
     let live: Vec<_> = seats
@@ -950,12 +992,10 @@ pub(super) fn defend(
             let mut added = vec![0; seats.len()];
             for (s, h) in live.iter().zip(holes) {
                 let i = seats.iter().position(|x| x.seat == s.seat)?;
-                let cost = ctx
-                    .current_bet
-                    .0
+                let cost = current_bet
                     .saturating_sub(s.committed_this_street)
                     .min(s.stack);
-                if s.all_in || continues(ctx, *h, cost, ctx.pot.0, rng) {
+                if s.all_in || continues(ctx, *h, cost, pot, rng) {
                     ranks[i] = Some(engine::eval::rank_with_board(&be, h));
                     added[i] = cost;
                     call_paid[i] = call_paid[i].checked_add(cost)?;
@@ -995,6 +1035,10 @@ pub(super) fn defend(
                         - f.value(ctx.seat, fold_winner.map(|i| seats[i].seat), &fold_stacks);
                 delta += squid_delta;
                 squid_sum += weight * squid_delta;
+            }
+            if let Some(m) = &public.mushrooms {
+                delta += m.value(ctx.seat, call_winner.map(|i| seats[i].seat))
+                    - m.value(ctx.seat, fold_winner.map(|i| seats[i].seat));
             }
             total_weight += weight;
             sum += weight * delta;
@@ -1055,6 +1099,10 @@ pub(super) fn defend(
     } else {
         1.5 * (variance / f64::from(trials)).sqrt() + f64::from(call) * 0.02 * waiting as f64
     };
+    if committed.is_some() && mean < margin {
+        // Not worth the whole stack; the ordinary strategy answers the wager.
+        return None;
+    }
     ctx.all_in_evidence = Some(AllInEvidence {
         trials: if exact_river {
             pools[0].len() as u32
@@ -1068,7 +1116,9 @@ pub(super) fn defend(
         preflop_shove_width,
         margin,
     });
-    Some(if mean >= margin {
+    Some(if committed.is_some() && ctx.can_raise {
+        PlayerAction::AllIn
+    } else if mean >= margin {
         call_or_all_in(ctx)
     } else {
         PlayerAction::Fold
@@ -1117,6 +1167,7 @@ mod reach_tests {
                         .map(|s| (s.seat, stacks[usize::from(s.seat)] - s.stack))
                         .collect(),
                     shared_ante: None,
+                    mushrooms: None,
                     squid: Some(SquidPublic {
                         blood: true,
                         unit: 100_000,
@@ -1241,6 +1292,7 @@ mod reach_tests {
                         .map(|s| (s.seat, stacks[usize::from(s.seat)] - s.stack))
                         .collect(),
                     shared_ante: None,
+                    mushrooms: None,
                     squid: Some(SquidPublic {
                         blood: true,
                         unit: 40_000,
@@ -1480,6 +1532,7 @@ mod reach_tests {
                             .collect(),
                         shared_ante: None,
                         squid: None,
+                        mushrooms: None,
                     });
                     let action = defend(ctx, &model).unwrap();
                     assert!(game

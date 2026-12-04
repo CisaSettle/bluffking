@@ -9,7 +9,10 @@
 //!   over-fold, so they should continue more against this line;
 //! * a bot continued and the human still won pushes it down the same way: the
 //!   bots pay off this line, so they should continue less;
-//! * a bot continued and the human lost leaves it alone: continuing worked.
+//! * a bot continued and the human lost leaves it alone: continuing worked;
+//! * a bot called and the human tabled a bluff pushes it up: where a line is
+//!   bluffed often the bots must call it more, and folds alone never show that
+//!   to bots that fold too much.
 //!
 //! Every update first decays the pressure toward zero, so the base strategy
 //! returns within a few uses once a line stops paying; idle time decays it
@@ -90,6 +93,8 @@ pub enum Outcome {
     ContestedWon,
     /// A bot continued and the human lost (or folded later).
     ContestedLost,
+    /// A bot called and the human lost with a bluff it had to table.
+    CaughtBluff,
     /// A bot's own opening bet that a human continued against, and the bot
     /// lost the hand: betting into this human costs, so the bots should open
     /// less without a hand. `risked`/`net` are the bot's.
@@ -214,6 +219,7 @@ fn signal(o: &Observation) -> f64 {
         Outcome::Uncontested => x,
         Outcome::ContestedWon => -x,
         Outcome::ContestedLost => 0.0,
+        Outcome::CaughtBluff => (-o.net / o.risked).clamp(0.0, MAX_LINE_SIGNAL),
         Outcome::OpenLost => -(-o.net / o.risked).clamp(0.0, MAX_LINE_SIGNAL),
     }
 }

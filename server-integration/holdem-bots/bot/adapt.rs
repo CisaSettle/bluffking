@@ -321,6 +321,8 @@ pub struct HumanResult {
     /// Side-game value (chips) of the pot this player took uncontested; the squid
     /// token a fold gives away with the pot. 0 without a live side game.
     pub token: f64,
+    /// Tabled a bluff at a river showdown ([`tabled_bluff`]).
+    pub bluff: bool,
 }
 
 /// One dealt bot's settled chips.
@@ -333,6 +335,37 @@ pub struct BotResult {
     pub luck: f64,
     /// As [`HumanResult::token`].
     pub token: f64,
+}
+
+/// Whether a hand tabled on this full board is a bluff: at least half of all
+/// other holdings beat it. Value bets that run into a better hand are not.
+/// Call it only with cards the showdown made public.
+pub fn tabled_bluff(hole: engine::HoleCards, board: &engine::BoardCards) -> bool {
+    let cards = board.all_cards();
+    if cards.len() != 5 {
+        return false;
+    }
+    let dead = |c: engine::Card| c == hole.card1 || c == hole.card2 || cards.contains(&c);
+    let deck: Vec<engine::Card> = engine::Rank::ALL
+        .iter()
+        .flat_map(|&r| {
+            engine::Suit::ALL
+                .iter()
+                .map(move |&s| engine::Card::new(r, s))
+        })
+        .filter(|c| !dead(*c))
+        .collect();
+    let eval = engine::eval::board_eval(board);
+    let own = engine::eval::rank_with_board(&eval, &hole);
+    let (mut better, mut total) = (0u32, 0u32);
+    for (i, &a) in deck.iter().enumerate() {
+        for &b in &deck[i + 1..] {
+            total += 1;
+            let other = engine::eval::rank_with_board(&eval, &engine::HoleCards::new(a, b));
+            better += u32::from(other > own);
+        }
+    }
+    2 * better >= total
 }
 
 /// Boards sampled to price a preflop runout; flop and turn runouts are
@@ -556,7 +589,12 @@ pub fn observe_hand(
                 continue;
             } else if bot_continued {
                 if net <= 0.0 {
-                    Outcome::ContestedLost
+                    // Earlier streets keep draws that are not bluffs.
+                    if h.bluff && *street == Street::River {
+                        Outcome::CaughtBluff
+                    } else {
+                        Outcome::ContestedLost
+                    }
                 } else if took_pot || dealt.iter().all(|p| !is_bot(*p) || folded.contains(p)) {
                     // The bots continued here and folded to a later line:
                     // that later line carries the evidence, not this one
@@ -869,6 +907,7 @@ mod tests {
                     awarded: 100 + 2 * call,
                     luck: 0.0,
                     token: 0.0,
+                    bluff: false,
                 }],
                 [BotResult {
                     player: PlayerId(2),

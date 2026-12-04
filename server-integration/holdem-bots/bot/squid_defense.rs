@@ -581,6 +581,7 @@ fn line_weights(
     } else {
         DEFAULT_WIDTH
     };
+    let width = width.max(if is_aggressor { mushroom::raise_width(ctx, seat) } else { 0.0 });
     let aggression = if read.aggression.is_finite() {
         read.aggression.clamp(0.0, 1.0)
     } else {

@@ -567,6 +567,7 @@ pub(super) mod tests {
                             .collect(),
                         shared_ante: None,
                         squid: None,
+                        mushrooms: None,
                     });
                     let (action, _, source) = table_decision(ctx, Some(&model));
                     assert_eq!(source, "range_policy");

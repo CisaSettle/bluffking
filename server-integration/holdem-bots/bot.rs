@@ -14,7 +14,7 @@ pub mod commitment;
 pub mod learning;
 pub mod opening_read;
 pub mod opponent_memory;
-pub use all_in::{all_in_context, AllInEvidence, AllInPublic, SquidPublic};
+pub use all_in::{all_in_context, AllInEvidence, AllInPublic, MushroomPublic, SquidPublic};
 pub(crate) mod blind_steal;
 mod forced_blind;
 pub(crate) mod hu_jam;
@@ -31,6 +31,7 @@ pub(crate) mod turn_model;
 pub use limp_reraise::*;
 mod seven_deuce;
 pub use seven_deuce::bounty_value as seven_deuce_bounty_value;
+mod mushroom;
 mod squid_defense;
 pub use squid_defense::{SquidDefense, SquidRead};
 mod strategy;
@@ -1054,7 +1055,9 @@ pub(crate) fn table_decision_with_postflop(
         );
     }
     let mut evidence = None;
-    let (action, source) = if let Some(choice) = shark_baseline(ctx, opponents) {
+    let (action, source) = if let Some(action) = mushroom::shove(ctx) {
+        (action, "mushroom_shove")
+    } else if let Some(choice) = shark_baseline(ctx, opponents) {
         choice
     } else if let Some(choice) = postflop.and_then(|policy| policy.decision(ctx.rng, opponents)) {
         choice
