@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const MAX_STAKES: i64 = 100;
-/// Highest ticket multiplier (倍投), as in real lotteries. Only ALL-IN uses
-/// more than 1: it compresses repeated basic stakes into multiplied rows.
+/// Highest ticket multiplier (倍投), as in real lotteries. Only 秒秒彩 purchases
+/// choose one ([`Game::manual_multiplier`]); ALL-IN compresses repeated basic
+/// stakes into multiplied rows.
 pub const MAX_MULTIPLIER: i64 = 99;
 /// ALL-IN keeps its existing receipt grouping independently of manual purchases.
 pub const MAX_ALL_IN_GROUPS: usize = 10;
@@ -33,10 +34,64 @@ pub const SSQ_PRIZE: [i64; 7] = [0, 2_000_000, 200_000, 3_000, 200, 10, 5];
 /// Seven prize tiers under the 2026 DLT matching rules, in practice beans.
 pub const DLT_PRIZE: [i64; 8] = [0, 2_000_000, 200_000, 5_000, 300, 150, 15, 5];
 pub const TOTO_PRIZE: [i64; 8] = [0, 1_000_000, 100_000, 1_000, 300, 50, 25, 10];
+/// 六合彩 特码: beans per winning 1-bean 注 (return 42/49, ~86%). Its 六码
+/// entries pay [`TOTO_PRIZE`].
+pub const MARKSIX_SPECIAL: i64 = 42;
+/// Tier of a winning 特码 ticket, after the seven 六码 prize groups.
+pub const MARKSIX_SPECIAL_TIER: i16 = 8;
 /// 福彩3D at 2 beans per 注: 520×, 173× and 86.5× the stake (return ~52%).
 pub const FC3D_STRAIGHT: i64 = 1_040;
 pub const FC3D_GROUP3: i64 = 346;
 pub const FC3D_GROUP6: i64 = 173;
+/// 秒秒彩: what one 2-bean 注 says about the three drawn digits. Any triple
+/// (豹子) beats 大小单双, as in 押大小. Declared in ticket order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pick {
+    /// Digit sum 14–27.
+    Big,
+    /// Digit sum 0–13.
+    Small,
+    Odd,
+    Even,
+    /// Exactly two equal digits.
+    Pair,
+    /// Three neighbouring digits in any order; 9 and 0 are neighbours.
+    Straight,
+    Triple,
+}
+
+impl Pick {
+    const COUNT: usize = 7;
+
+    fn wins(self, digits: [i16; 3]) -> bool {
+        let [a, b, c] = digits;
+        let sum = a + b + c;
+        let triple = a == b && b == c;
+        match self {
+            Pick::Big => !triple && sum >= 14,
+            Pick::Small => !triple && sum <= 13,
+            Pick::Odd => !triple && sum % 2 == 1,
+            Pick::Even => !triple && sum % 2 == 0,
+            Pick::Pair => !triple && (a == b || b == c || a == c),
+            Pick::Straight => {
+                (0..10).any(|low| (0..3).all(|step| digits.contains(&((low + step) % 10))))
+            }
+            Pick::Triple => triple,
+        }
+    }
+    /// Beans per winning 注 (stake included) and its tier. Returns: 大小单双
+    /// 99%, 对子 94.5%, 顺子 and 豹子 96%.
+    fn prize(self) -> (i64, i16) {
+        match self {
+            Pick::Triple => (192, 1),
+            Pick::Straight => (32, 2),
+            Pick::Pair => (7, 3),
+            Pick::Big | Pick::Small | Pick::Odd | Pick::Even => (4, 4),
+        }
+    }
+}
+
 /// A jackpot ticket also earns this many times one top-tier stake prize.
 pub const JACKPOT_BONUS_FACTOR: i64 = 5;
 
@@ -94,6 +149,10 @@ pub enum Entry {
     Dlt { front: Vec<u8>, back: Vec<u8> },
     /// 6–9 of 1–49 (system 7/8/9).
     Toto { numbers: Vec<u8> },
+    /// 六合彩 特码: every number of 1–49 is one 注 on the additional ball.
+    Special(Vec<u8>),
+    /// 六合彩 六码: 6–9 of 1–49, priced like a TOTO entry.
+    Six(Vec<u8>),
     /// 1–10 of 1–80.
     Happy8 { numbers: Vec<u8> },
     /// 直选: a digit set per position.
@@ -102,6 +161,8 @@ pub enum Entry {
     Group3(Vec<u8>),
     /// 组六: every triple of the picks.
     Group6(Vec<u8>),
+    /// 秒秒彩: every pick is one 注.
+    Picks(Vec<Pick>),
 }
 
 #[derive(Debug)]
@@ -182,6 +243,20 @@ impl Entry {
                     numbers: numbers(&value["numbers"], 6, 9, 1, TOTO_MAX)?,
                 }
             }
+            Game::Marksix => {
+                object_keys(value, &["mode", "numbers"])?;
+                match value["mode"].as_str().ok_or(Invalid)? {
+                    "special" => Entry::Special(numbers(
+                        &value["numbers"],
+                        1,
+                        usize::from(TOTO_MAX),
+                        1,
+                        TOTO_MAX,
+                    )?),
+                    "six" => Entry::Six(numbers(&value["numbers"], 6, 9, 1, TOTO_MAX)?),
+                    _ => return Err(Invalid),
+                }
+            }
             Game::Happy8 => {
                 object_keys(value, &["numbers"])?;
                 Entry::Happy8 {
@@ -207,6 +282,16 @@ impl Entry {
                     _ => return Err(Invalid),
                 }
             }
+            Game::Miaomiao => {
+                object_keys(value, &["picks"])?;
+                let mut picks = Vec::<Pick>::deserialize(&value["picks"]).map_err(|_| Invalid)?;
+                picks.sort_unstable();
+                picks.dedup();
+                if !(1..=Pick::COUNT).contains(&picks.len()) {
+                    return Err(Invalid);
+                }
+                Entry::Picks(picks)
+            }
             Game::Scratch => return Err(Invalid),
         };
         if entry.stakes() > MAX_STAKES {
@@ -225,9 +310,12 @@ impl Entry {
             Entry::Ssq { red, blue } => json!({ "red": red, "blue": blue }),
             Entry::Dlt { front, back } => json!({ "front": front, "back": back }),
             Entry::Toto { numbers } | Entry::Happy8 { numbers } => json!({ "numbers": numbers }),
+            Entry::Special(numbers) => json!({ "mode": "special", "numbers": numbers }),
+            Entry::Six(numbers) => json!({ "mode": "six", "numbers": numbers }),
             Entry::Straight(sets) => json!({ "mode": "straight", "digits": sets }),
             Entry::Group3(digits) => json!({ "mode": "group3", "digits": digits }),
             Entry::Group6(digits) => json!({ "mode": "group6", "digits": digits }),
+            Entry::Picks(picks) => json!({ "picks": picks }),
         }
     }
 
@@ -236,7 +324,8 @@ impl Entry {
         match self {
             Entry::Ssq { red, blue } => choose(red.len(), 6) * blue.len() as i64,
             Entry::Dlt { front, back } => choose(front.len(), 5) * choose(back.len(), 2),
-            Entry::Toto { numbers } => choose(numbers.len(), 6),
+            Entry::Toto { numbers } | Entry::Six(numbers) => choose(numbers.len(), 6),
+            Entry::Special(numbers) => numbers.len() as i64,
             Entry::Happy8 { .. } => 1,
             Entry::Straight(sets) => sets.iter().map(|s| s.len() as i64).product(),
             Entry::Group3(digits) => {
@@ -244,20 +333,26 @@ impl Entry {
                 n * (n - 1)
             }
             Entry::Group6(digits) => choose(digits.len(), 3),
+            Entry::Picks(picks) => picks.len() as i64,
         }
     }
 
     /// Whether a settled result hit this game's jackpot: one award per
     /// winning ticket, regardless of its stake count. Only the pooled-style
-    /// draws (SSQ/DLT/TOTO first prize) have one; Happy8 and 福彩3D pay
-    /// their fixed table only.
+    /// draws (SSQ/DLT/TOTO/六码 first prize) have one; Happy8, 福彩3D and 特码
+    /// pay their fixed table only.
     pub fn awards_jackpot(&self, prize: i64, tier: i16) -> bool {
         prize > 0
             && match self {
-                Entry::Ssq { .. } | Entry::Dlt { .. } | Entry::Toto { .. } => tier == 1,
-                Entry::Happy8 { .. } | Entry::Straight(_) | Entry::Group3(_) | Entry::Group6(_) => {
-                    false
+                Entry::Ssq { .. } | Entry::Dlt { .. } | Entry::Toto { .. } | Entry::Six(_) => {
+                    tier == 1
                 }
+                Entry::Happy8 { .. }
+                | Entry::Special(_)
+                | Entry::Straight(_)
+                | Entry::Group3(_)
+                | Entry::Group6(_)
+                | Entry::Picks(_) => false,
             }
     }
 
@@ -272,10 +367,13 @@ impl Entry {
         let top = match self {
             Entry::Ssq { .. } => SSQ_PRIZE[1],
             Entry::Dlt { .. } => DLT_PRIZE[1],
-            Entry::Toto { .. } => TOTO_PRIZE[1],
-            Entry::Happy8 { .. } | Entry::Straight(_) | Entry::Group3(_) | Entry::Group6(_) => {
-                return Some(0);
-            }
+            Entry::Toto { .. } | Entry::Six(_) => TOTO_PRIZE[1],
+            Entry::Happy8 { .. }
+            | Entry::Special(_)
+            | Entry::Straight(_)
+            | Entry::Group3(_)
+            | Entry::Group6(_)
+            | Entry::Picks(_) => return Some(0),
         };
         top.checked_mul(multiplier)?
             .checked_mul(JACKPOT_BONUS_FACTOR)
@@ -371,7 +469,17 @@ impl Entry {
                 }
                 (total, tier)
             }
-            Entry::Toto { numbers: picks } => {
+            Entry::Special(picks) => {
+                if numbers.len() != 6 {
+                    return None;
+                }
+                if picks.contains(&(bonus? as u8)) {
+                    (MARKSIX_SPECIAL, MARKSIX_SPECIAL_TIER)
+                } else {
+                    (0, 0)
+                }
+            }
+            Entry::Toto { numbers: picks } | Entry::Six(picks) => {
                 if numbers.len() != 6 {
                     return None;
                 }
@@ -450,6 +558,16 @@ impl Entry {
                 let won = distinct == 3 && numbers.iter().all(|d| digits.contains(&(*d as u8)));
                 let prize = if won { FC3D_GROUP6 } else { 0 };
                 (prize, i16::from(won))
+            }
+            Entry::Picks(picks) => {
+                let digits = <[i16; 3]>::try_from(numbers).ok()?;
+                picks
+                    .iter()
+                    .filter(|pick| pick.wins(digits))
+                    .map(|pick| pick.prize())
+                    .fold((0, 0), |(total, best), (prize, tier)| {
+                        (total + prize, best_tier(best, tier))
+                    })
             }
         };
         Some((per_multiplier.checked_mul(multiplier)?, tier))
@@ -542,27 +660,33 @@ pub enum Game {
     Ssq,
     Dlt,
     Toto,
+    Marksix,
     Happy8,
     Fucai3d,
+    Miaomiao,
     Scratch,
 }
 
 impl Game {
-    pub const ALL: [Game; 6] = [
+    pub const ALL: [Game; 8] = [
         Game::Ssq,
         Game::Dlt,
         Game::Toto,
+        Game::Marksix,
         Game::Happy8,
         Game::Fucai3d,
+        Game::Miaomiao,
         Game::Scratch,
     ];
     /// The drawn number games, in draw-loop order.
-    pub const DRAWN: [Game; 5] = [
+    pub const DRAWN: [Game; 7] = [
         Game::Happy8,
         Game::Fucai3d,
+        Game::Miaomiao,
         Game::Ssq,
         Game::Dlt,
         Game::Toto,
+        Game::Marksix,
     ];
 
     pub fn parse(name: &str) -> Option<Game> {
@@ -570,8 +694,10 @@ impl Game {
             "ssq" => Game::Ssq,
             "dlt" => Game::Dlt,
             "toto" => Game::Toto,
+            "marksix" => Game::Marksix,
             "happy8" => Game::Happy8,
             "fucai3d" => Game::Fucai3d,
+            "miaomiao" => Game::Miaomiao,
             "scratch" => Game::Scratch,
             _ => return None,
         })
@@ -581,8 +707,10 @@ impl Game {
             Game::Ssq => "ssq",
             Game::Dlt => "dlt",
             Game::Toto => "toto",
+            Game::Marksix => "marksix",
             Game::Happy8 => "happy8",
             Game::Fucai3d => "fucai3d",
+            Game::Miaomiao => "miaomiao",
             Game::Scratch => "scratch",
         }
     }
@@ -590,9 +718,16 @@ impl Game {
     /// prize tier is a whole number of beans.
     pub fn unit(self) -> i64 {
         match self {
-            Game::Ssq | Game::Dlt | Game::Happy8 | Game::Fucai3d => 2,
-            Game::Toto => 1,
+            Game::Ssq | Game::Dlt | Game::Happy8 | Game::Fucai3d | Game::Miaomiao => 2,
+            Game::Toto | Game::Marksix => 1,
             Game::Scratch => crate::scratch::COST,
+        }
+    }
+    /// Highest multiplier a manual purchase may choose; ALL-IN groups its own.
+    pub fn manual_multiplier(self) -> i64 {
+        match self {
+            Game::Miaomiao => MAX_MULTIPLIER,
+            _ => 1,
         }
     }
     /// The number games (every game but scratch) are drawn from the beacon.
@@ -838,7 +973,7 @@ fn signed_purchase_receipt_checks_time_tickets_and_key() {
 }
 
 /// Partial Fisher-Yates with rejection sampling through Entropy::below. TOTO
-/// preserves the seventh sampled ball as its additional number before sorting.
+/// and 六合彩 preserve the seventh sampled ball as the additional number before sorting.
 fn sample(entropy: &mut Entropy, max: u8, count: usize, sorted: bool) -> Vec<i16> {
     let mut balls: Vec<i16> = (1..=i16::from(max)).collect();
     for i in 0..count {
@@ -865,7 +1000,7 @@ pub fn draw(game: Game, entropy: &mut Entropy) -> (Vec<i16>, Option<i16>, Vec<i1
             None,
             sample(entropy, DLT_BACK_MAX, 2, true),
         ),
-        Game::Toto => {
+        Game::Toto | Game::Marksix => {
             let seven = sample(entropy, TOTO_MAX, 7, false);
             let mut winning = seven[..6].to_vec();
             winning.sort_unstable();
@@ -876,7 +1011,7 @@ pub fn draw(game: Game, entropy: &mut Entropy) -> (Vec<i16>, Option<i16>, Vec<i1
             None,
             Vec::new(),
         ),
-        Game::Fucai3d => (
+        Game::Fucai3d | Game::Miaomiao => (
             (0..3).map(|_| entropy.below(10) as i16).collect(),
             None,
             Vec::new(),

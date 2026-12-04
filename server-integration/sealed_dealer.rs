@@ -24,11 +24,12 @@ use std::{
 };
 
 use axum::{
+    body::{to_bytes, Body},
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         Path, State,
     },
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     routing::{delete, get, post},
     Json, Router,
@@ -932,6 +933,53 @@ async fn hole_ws(State(state): State<WorkerState>, ws: WebSocketUpgrade) -> impl
         .into_response()
 }
 
+async fn hole_delivery(state: &WorkerState, ticket: &str) -> Option<HoleDelivery> {
+    let hands = state.hands.read().await;
+    let (hand_id, hand) = hands.by_ticket(ticket)?;
+    let seat = *hand.tickets.get(ticket)?;
+    Some(HoleDelivery {
+        hand_id,
+        seat,
+        cards: hand.hole_cards(seat)?,
+        commitment: hand.commitment.clone(),
+    })
+}
+
+/// The same ticket exchange as one HTTP request. A browser whose network
+/// stalls new connections can still send it on the HTTP/2 connection it
+/// already holds, where a WebSocket needs a fresh handshake.
+async fn hole_post(State(state): State<WorkerState>, body: Body) -> axum::response::Response {
+    let Ok(_permit) = state.hole_connections.clone().try_acquire_owned() else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    let raw = match tokio::time::timeout(HOLE_DELIVERY_TIMEOUT, to_bytes(body, 512)).await {
+        Ok(Ok(raw)) => raw,
+        _ => return StatusCode::BAD_REQUEST.into_response(),
+    };
+    let Some(auth) = sealed_wire::decode_ticket(&raw) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let Some(delivery) = hole_delivery(&state, &auth.ticket).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Some(encoded) = sealed_wire::encode_delivery(&delivery) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    // Marked before the reply leaves: a player who has seen the cards must not
+    // be able to void the hand.
+    if let Some(hand) = state.hands.write().await.get_mut(&delivery.hand_id) {
+        hand.delivered_seats.insert(delivery.seat);
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        encoded,
+    )
+        .into_response()
+}
+
 /// One socket serves every hand of a seated player: each protobuf binary frame is a
 /// ticket, answered with that seat's hole cards (or an error frame). Opening a
 /// fresh connection per hand cost a TCP + TLS + WebSocket handshake before
@@ -975,20 +1023,7 @@ async fn deliver_holes(mut socket: WebSocket, state: WorkerState) {
         let Some(auth) = auth else {
             break;
         };
-        let delivery = {
-            let hands = state.hands.read().await;
-            hands.by_ticket(&auth.ticket).and_then(|(hand_id, hand)| {
-                let seat = *hand.tickets.get(&auth.ticket)?;
-                let cards = hand.hole_cards(seat)?;
-                Some(HoleDelivery {
-                    hand_id,
-                    seat,
-                    cards,
-                    commitment: hand.commitment.clone(),
-                })
-            })
-        };
-        let Some(delivery) = delivery else {
+        let Some(delivery) = hole_delivery(&state, &auth.ticket).await else {
             misses += 1;
             if misses >= HOLE_MAX_MISSES
                 || expired(deadline)
@@ -1108,7 +1143,7 @@ fn worker_router(state: WorkerState) -> Router {
         .route("/internal/hands/:hand_id/settle", post(settle_hand))
         .route("/internal/hands/:hand_id", delete(delete_hand))
         .route("/healthz", get(|| async { StatusCode::NO_CONTENT }))
-        .route("/ws", get(hole_ws))
+        .route("/ws", get(hole_ws).post(hole_post))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             authorization::guard,

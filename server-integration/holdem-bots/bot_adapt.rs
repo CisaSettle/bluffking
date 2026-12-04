@@ -61,6 +61,11 @@ pub enum Game {
     Zjh = 0,
     Holdem = 1,
     ShortDeck = 2,
+    /// The same lines in hands whose squid side game is worth playing for. A
+    /// player who steals tokens there says little about the same bet in a
+    /// plain cash pot, where nothing but the pot pays for it.
+    HoldemSquid = 3,
+    ShortDeckSquid = 4,
 }
 
 impl Game {
@@ -69,6 +74,8 @@ impl Game {
             0 => Some(Self::Zjh),
             1 => Some(Self::Holdem),
             2 => Some(Self::ShortDeck),
+            3 => Some(Self::HoldemSquid),
+            4 => Some(Self::ShortDeckSquid),
             _ => None,
         }
     }

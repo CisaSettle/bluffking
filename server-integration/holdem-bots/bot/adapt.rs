@@ -182,17 +182,29 @@ fn open_line(street: Street) -> Option<u8> {
     })
 }
 
+fn game(squid: bool) -> Game {
+    if squid {
+        Game::HoldemSquid
+    } else {
+        Game::Holdem
+    }
+}
+
 /// Source of online line and token reads at this table. Shark deviates for
 /// this particular human; the other personas also use population experience.
+/// `squid` = this bot's hand has a live side game; token shares are read in
+/// squid rounds only and keep one cell.
 pub fn player_pressure(
     persona: super::BotPersona,
     beans: bool,
+    squid: bool,
     line: u8,
     user: Option<Uuid>,
 ) -> f64 {
+    let game = game(squid && line != POT_SHARE);
     if persona == super::BotPersona::Shark {
         let own = user.map_or(0.0, |id| {
-            crate::bot_adapt::personal_pressure(Game::Holdem, beans, line, id)
+            crate::bot_adapt::personal_pressure(game, beans, line, id)
         });
         if line == POT_SHARE {
             // Token share has its own update scale and noise floor.
@@ -204,7 +216,7 @@ pub fn player_pressure(
             own.signum() * (own.abs() - crate::bot_adapt::SINGLE_LINE_UPDATE).max(0.0)
         }
     } else {
-        crate::bot_adapt::pressure(Game::Holdem, beans, line, user)
+        crate::bot_adapt::pressure(game, beans, line, user)
     }
 }
 
@@ -306,6 +318,9 @@ pub struct HumanResult {
     /// Pot winnings above their expectation over an automatic runout
     /// ([`runout_luck`]); 0 when betting reached the river or nobody showed.
     pub luck: f64,
+    /// Side-game value (chips) of the pot this player took uncontested; the squid
+    /// token a fold gives away with the pot. 0 without a live side game.
+    pub token: f64,
 }
 
 /// One dealt bot's settled chips.
@@ -316,6 +331,8 @@ pub struct BotResult {
     pub awarded: u32,
     /// As [`HumanResult::luck`].
     pub luck: f64,
+    /// As [`HumanResult::token`].
+    pub token: f64,
 }
 
 /// Boards sampled to price a preflop runout; flop and turn runouts are
@@ -461,8 +478,10 @@ pub fn runout_luck(
 /// Record each human's lines of a settled hand: per street, the human's last
 /// wager increase that at least one bot then answered; and each bot's opening
 /// bets that a human answered. Public actions and chip results only.
+#[allow(clippy::too_many_arguments)]
 pub fn observe_hand(
     beans: bool,
+    squid: bool,
     big_blind: u32,
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
@@ -471,7 +490,7 @@ pub fn observe_hand(
     bots: impl IntoIterator<Item = BotResult>,
 ) {
     let humans: Vec<HumanResult> = humans.into_iter().collect();
-    observe_openings(beans, big_blind, streets, dealt, &humans, bots);
+    observe_openings(beans, squid, big_blind, streets, dealt, &humans, bots);
     let bb = f64::from(big_blind.max(1));
     let four_bet_pot = streets
         .iter()
@@ -551,6 +570,15 @@ pub fn observe_hand(
             } else {
                 continue;
             };
+            // What the bots' folds gave away includes the squid token. A 25 bb
+            // bet into a 3 bb pot otherwise read as a tenth of its risk while
+            // it took a token worth ten times the pot, so the line most used
+            // against the bots never moved their defence. A call that loses
+            // gives up the token either way: only folds carry it.
+            let net = match outcome {
+                Outcome::Uncontested => net + h.token.max(0.0),
+                _ => net,
+            };
             let mut lines = [false; 4];
             let first = river_shove_line(&facts[index], 0, four_bet_pot);
             if *street == Street::River && all_in && !human_continued {
@@ -578,7 +606,7 @@ pub fn observe_hand(
             .chain(matched_lines)
             {
                 crate::bot_adapt::observe(Observation {
-                    game: Game::Holdem,
+                    game: game(squid),
                     beans,
                     line,
                     user: h.user,
@@ -597,6 +625,7 @@ pub fn observe_hand(
 /// and winning the hand while the bot lost it counts against that human.
 fn observe_openings(
     beans: bool,
+    squid: bool,
     big_blind: u32,
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
@@ -640,6 +669,11 @@ fn observe_openings(
             } else {
                 continue;
             };
+            // The bot's bet took the token with the pot, as a human's does.
+            let net = match outcome {
+                Outcome::Uncontested => net + b.token.max(0.0),
+                _ => net,
+            };
             let mut seen = HashSet::new();
             for f in &responses {
                 let continued = f.action != PlayerAction::Fold;
@@ -658,7 +692,7 @@ fn observe_openings(
                 }
                 let user = h.user;
                 crate::bot_adapt::observe(Observation {
-                    game: Game::Holdem,
+                    game: game(squid),
                     beans,
                     line,
                     user,
@@ -798,7 +832,7 @@ mod tests {
         let small = make(80);
         let pressure = |fact, call, person, four_bet| {
             facing_pressure(
-                |line, user| player_pressure(BotPersona::Shark, true, line, user),
+                |line, user| player_pressure(BotPersona::Shark, true, false, line, user),
                 Street::River,
                 &[fact],
                 10,
@@ -822,6 +856,7 @@ mod tests {
             };
             observe_hand(
                 true,
+                false,
                 10,
                 &[(Street::River, vec![large.clone(), call_fact])],
                 &[PlayerId(1), PlayerId(2)],
@@ -833,6 +868,7 @@ mod tests {
                     end: i64::from(350 + call),
                     awarded: 100 + 2 * call,
                     luck: 0.0,
+                    token: 0.0,
                 }],
                 [BotResult {
                     player: PlayerId(2),
@@ -840,6 +876,7 @@ mod tests {
                     end: 0,
                     awarded: 0,
                     luck: 0.0,
+                    token: 0.0,
                 }],
             );
         };
@@ -882,7 +919,7 @@ mod tests {
             net: 2.0,
             outcome: Outcome::Uncontested,
         };
-        let personal = |line, user| player_pressure(BotPersona::Shark, beans, line, user);
+        let personal = |line, user| player_pressure(BotPersona::Shark, beans, false, line, user);
         let open = |player| opening_pressure(personal, street, player);
 
         crate::bot_adapt::observe(won_open);
@@ -895,10 +932,10 @@ mod tests {
         assert_eq!(open(None), 0.0);
         assert_eq!(opening_pressure(personal, Street::Turn, Some(known)), 0.0);
         assert_eq!(
-            player_pressure(BotPersona::Shark, false, line, Some(known)),
+            player_pressure(BotPersona::Shark, false, false, line, Some(known)),
             0.0
         );
-        assert!(player_pressure(BotPersona::Tag, beans, line, Some(stranger)) > 0.05);
+        assert!(player_pressure(BotPersona::Tag, beans, false, line, Some(stranger)) > 0.05);
 
         for _ in 0..10 {
             crate::bot_adapt::observe(Observation {

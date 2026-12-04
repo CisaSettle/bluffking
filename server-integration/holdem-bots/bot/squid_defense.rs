@@ -599,6 +599,7 @@ fn line_weights(
         .find(|(_, a)| a.street == ctx.street && a.increased_bet)
         .map(|(i, _)| *i);
     let pressure = if is_aggressor { ctx.line_pressure } else { 0.0 };
+    let token_pot = ctx.squid_defense.bonus > 0.0;
 
     // Preflop: the public VPIP width, narrower after each re-raise. A player with
     // no voluntary preflop action (a blind who checked) holds any two cards;
@@ -671,7 +672,13 @@ fn line_weights(
             CALL_KEEP
         };
         if Some(index) == last_wager && ctx.street != Street::Preflop {
-            keep = adapt::range_width(keep, pressure).clamp(KEEP_BOUNDS.0, KEEP_BOUNDS.1);
+            keep = if token_pot && pressure > 0.0 {
+                // Bets that keep taking tokens uncontested come with any hand.
+                keep + pressure * (KEEP_BOUNDS.1 - keep).max(0.0)
+            } else {
+                adapt::range_width(keep, pressure)
+            }
+            .clamp(KEEP_BOUNDS.0, KEEP_BOUNDS.1);
         }
         let mut board = ctx.board.clone();
         if a.street == Street::Flop {

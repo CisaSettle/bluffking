@@ -275,7 +275,7 @@ impl Match {
                 Some(seat)
             }
             Action::Pass => {
-                if self.last.is_none() || self.decision().suggestion().is_some() {
+                if self.last.is_none() {
                     return Err("must_play");
                 }
                 if self.passed.is_some() {
