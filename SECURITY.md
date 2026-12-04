@@ -29,11 +29,10 @@ reproduction, and the impact you believe it has.
 `mp-wasm` wrapper) runs in production **only for opt-in, all-human "engine-blind"
 tables** (ADR-070). It is **cross-vendor AI-audited (Claude + OpenAI Codex) but
 NOT yet audited by a paid external cryptography firm** — treat it as
-prototype-grade. Note in particular the interim re-encryption-shuffle argument's
-stated **~2⁻²⁶ soundness bound** at N=52 (see
-`mental-poker/src/crypto_real/shuffle.rs`), not cryptographic negligibility. It
-is **play-money only — do not rely on it to protect real stakes.** Findings
-against it are especially welcome.
+prototype-grade. The re-encryption-shuffle argument's overall soundness error is
+**~2⁻²⁴⁵** at N=52 (see `mental-poker/src/crypto_real/shuffle.rs`); the earlier
+~2⁻²⁶ bound is closed. It is **play-money only — do not rely on it to protect
+real stakes.** Findings against it are especially welcome.
 
 ## Supply chain
 
