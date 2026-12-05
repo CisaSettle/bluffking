@@ -845,6 +845,28 @@ pub(super) fn equity(equity: f64, s: f64) -> f64 {
     equity + EQUITY_SWING * s
 }
 
+/// Share of the way a river equity modelled against a bettor's line moves
+/// toward its equity against the whole range that reached the river, under a
+/// positive pressure `s` on that line: `RIVER_BLUFF_MIX × s`, none at `s <= 0`.
+///
+/// Each bet on the way narrows the modelled range to strong hands, so after
+/// three streets of bets a two pair priced at 4% equity even when the read
+/// said this line keeps taking pots uncalled: [`equity`] moves it by at most
+/// [`EQUITY_SWING`], too little to ever call (prod 2026-12-05, 3-seat blood
+/// squid, maxed river reads). Mixing toward the reached range lets the read
+/// undo the narrowing it contradicts; replayed on his 873 bot decisions,
+/// 0.5 recovered the most river value (0.75 and 1.0 slightly less).
+pub(super) fn river_bluff_mix(s: f64) -> f64 {
+    if s.is_finite() && s > 0.0 {
+        RIVER_BLUFF_MIX * s.min(1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Largest [`river_bluff_mix`], at `s = 1`.
+const RIVER_BLUFF_MIX: f64 = 0.5;
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1091,6 +1091,35 @@ pub(super) const WEAK_SHOWDOWN_MAX_POT_ODDS_PCT: u32 = 40;
 /// twelve-out draw unless the price is still cheap.
 pub(super) const STACK_COMMIT_MIN_POT_ODDS_PCT: u32 = 25;
 
+/// Side value of winning this pot (squid token plus 7-2 bounty), capped at two
+/// pots so a stale estimate cannot make any price free. Zero outside a live
+/// side game.
+pub(super) fn token_value(ctx: &DecisionContext<'_>) -> f64 {
+    let bonus = super::seven_deuce::win_bonus(ctx);
+    if bonus.is_finite() && bonus > 0.0 {
+        bonus.min(2.0 * f64::from(ctx.pot.0))
+    } else {
+        0.0
+    }
+}
+
+/// [`facing_alpha`] with the pot's side value counted as part of the pot: a
+/// call wins the token as well as the chips, so the minimum defence against a
+/// wager in a token pot is wider than the chips alone say. Prod 2026-12-05: a
+/// player who bet every pot checked to him in 3-seat blood squid rooms took
+/// 47% of the tokens; the bots defended as if only the chips were at stake and
+/// left the token to the later squid check, whose narrower range rarely called.
+/// Identical to [`facing_alpha`] without a side game.
+pub(super) fn defence_alpha(ctx: &DecisionContext<'_>) -> f64 {
+    let wager = ctx.current_bet.0.max(ctx.to_call.0) as f64;
+    let pot = ctx.pot.0.max(1) as f64 + token_value(ctx);
+    if wager >= pot {
+        wager / (pot + wager)
+    } else {
+        wager / pot
+    }
+}
+
 /// α = the aggressor's wager this street ÷ pot after it (the engine pot
 /// includes every current wager). Against a raise after the hero already bet,
 /// the aggressor risks its whole raise-to amount to win the pot in front of it,
@@ -1165,7 +1194,7 @@ pub(super) fn river_min_defence_calls(ctx: &mut DecisionContext<'_>) -> bool {
         return false;
     }
     let floor = adapt::river_floor(
-        RIVER_MIN_DEFENCE * (1.0 - facing_alpha(ctx)),
+        RIVER_MIN_DEFENCE * (1.0 - defence_alpha(ctx)),
         ctx.line_pressure,
     );
     if floor <= 0.0 {
@@ -1194,10 +1223,13 @@ pub(super) fn decide_postflop_vs_bet(
         return PlayerAction::Fold;
     }
     if let Some(equity) = shark_river_equity(ctx) {
-        let price =
-            f64::from(ctx.to_call.0) / (f64::from(ctx.pot.0) + f64::from(ctx.to_call.0)).max(1.0);
-        // Fold EV is zero; call EV is equity*(pot+call)-call. A narrow
-        // indifference band mixes only near-equal decisions under our model.
+        // Fold EV is zero; call EV is equity*(pot+call+token)-call: a call
+        // that wins also takes the pot's side value.
+        let token = token_value(ctx);
+        let price = f64::from(ctx.to_call.0)
+            / (f64::from(ctx.pot.0) + f64::from(ctx.to_call.0) + token).max(1.0);
+        // A narrow indifference band mixes only near-equal decisions under
+        // our model.
         let adapted = adapt::equity(equity, ctx.line_pressure);
         let continue_probability = ((adapted - price) / 0.03 + 0.5).clamp(0.0, 1.0);
         if !ctx.rng.gen_bool(continue_probability) {
@@ -1332,8 +1364,8 @@ pub(super) fn decide_postflop_vs_bet(
     }
 
     // Defence share anchored on the minimum defence frequency.
-    let mut defend =
-        (1.0 - alpha) * ((100 - ctx.profile.fold_to_cbet_pct) as f64 / 45.0).clamp(0.5, 1.4);
+    let mut defend = (1.0 - defence_alpha(ctx))
+        * ((100 - ctx.profile.fold_to_cbet_pct) as f64 / 45.0).clamp(0.5, 1.4);
     if !ip && ctx.street != Street::River {
         defend *= OOP_DEFENCE_SCALE;
     }

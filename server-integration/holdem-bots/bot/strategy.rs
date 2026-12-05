@@ -570,6 +570,7 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
     let mut combos = 0u32;
     let mut broad_total = 0.0;
     let mut broad_wins = 0.0;
+    let mut prior_wins = 0.0;
     for (i, &a) in cards.iter().enumerate() {
         for &b in &cards[i + 1..] {
             let hole = HoleCards::new(a, b);
@@ -592,6 +593,7 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
                 std::cmp::Ordering::Less => 0.0,
             };
             wins += weight * share;
+            prior_wins += prior * share;
             broad_total += likelihood;
             broad_wins += likelihood * share;
         }
@@ -606,5 +608,12 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
     };
     let total = 0.999 * total + floor * broad_total;
     let wins = 0.999 * wins + floor * broad_wins;
-    (total > 0.0).then(|| (wins / total).clamp(0.0, 1.0))
+    let line = (total > 0.0).then(|| (wins / total).clamp(0.0, 1.0))?;
+    let mix = super::adapt::river_bluff_mix(ctx.line_pressure);
+    if mix > 0.0 && prior_sum > 0.0 {
+        let reached = (prior_wins / prior_sum).clamp(0.0, 1.0);
+        Some(line + mix * (reached - line).max(0.0))
+    } else {
+        Some(line)
+    }
 }
