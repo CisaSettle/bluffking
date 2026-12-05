@@ -628,14 +628,16 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                 return Err("Service reward version differs from saved purchase terms".into());
             }
             if terms["all_in"].as_bool() == Some(true) {
+                let cost = terms["cost"]
+                    .as_i64()
+                    .filter(|cost| crate::scratch::FACE_VALUES.contains(cost))
+                    .ok_or("Invalid scratch face value")?;
                 let balance = terms["expected_balance"]
                     .as_i64()
-                    .filter(|balance| *balance >= crate::scratch::COST)
+                    .filter(|balance| *balance >= cost)
                     .ok_or("Missing or invalid scratch ALL-IN balance")?;
                 let count = terms["count"].as_u64().ok_or("Missing scratch count")?;
-                if terms["cost"].as_i64() != Some(crate::scratch::COST)
-                    || count != crate::scratch::all_in_count(balance) as u64
-                {
+                if count != crate::scratch::all_in_count(balance, cost) as u64 {
                     return Err("Scratch ALL-IN count differs from saved balance".into());
                 }
             } else if ![1, 5, 10].contains(&terms["count"].as_u64().unwrap_or(0)) {

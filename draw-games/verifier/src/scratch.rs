@@ -10,16 +10,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const MAX_BATCH_CARDS: usize = 1_000;
-/// Beans per card.
+/// Default face value for the lottery catalog.
 pub const COST: i64 = 1;
+pub const FACE_VALUES: [i64; 4] = [COST, 10, 100, 1_000];
 
-/// Number-match prize per spot showing the lucky number, in multiples of
-/// [`COST`]. Each spot matches with probability 1/30: return 21/30 = 70%.
+/// Number-match prize per spot showing the lucky number, in multiples of the face value. Each spot matches with probability 1/30: return 21/30 = 70%.
 pub const PRIZES: [i64; 6] = [1, 1, 2, 2, 5, 10];
 
 /// Cards an ALL-IN of `balance` beans buys (capped at [`MAX_BATCH_CARDS`]).
-pub fn all_in_count(balance: i64) -> usize {
-    usize::try_from(balance.max(0) / COST)
+pub fn all_in_count(balance: i64, cost: i64) -> usize {
+    usize::try_from(balance.max(0) / cost)
         .unwrap_or(MAX_BATCH_CARDS)
         .min(MAX_BATCH_CARDS)
 }
@@ -33,11 +33,9 @@ pub enum Reward {
 
 /// The one reward table: saved in pre-purchase receipts and sent with purchases.
 pub const REWARD_VERSION: u8 = 3;
-/// Service reward buckets out of 10,000 draws per card: (draws, beans).
+/// Service reward buckets out of 10,000 draws per card: (draws, face-value multiplier).
 /// Expected value 0.15 beans per 1-bean card, so a card returns 85% in all.
 pub const REWARD_TABLE: [(u64, i64); 3] = [(10, 10), (4, 100), (1, 1_000)];
-/// The highest service reward.
-pub const TOP_REWARD_BEANS: i64 = 1_000;
 
 impl Reward {
     /// Beans credited when a card holding this stored reward settles.
@@ -57,7 +55,7 @@ pub fn rewards(
     version: u8,
 ) -> Result<Vec<Option<Reward>>, String> {
     if reveal.commitment.game != "scratch"
-        || cost != COST
+        || !FACE_VALUES.contains(&cost)
         || !(1..=MAX_BATCH_CARDS).contains(&count)
         || version != REWARD_VERSION
     {
@@ -72,7 +70,9 @@ pub fn rewards(
             let mut draw = entropy.below(10_000);
             for (draws, amount) in REWARD_TABLE {
                 if draw < draws {
-                    return Some(Reward::Beans { amount });
+                    return Some(Reward::Beans {
+                        amount: cost * amount,
+                    });
                 }
                 draw -= draws;
             }
@@ -91,7 +91,7 @@ pub struct Card {
 
 /// The same award calculation is used by the server and independent verifier.
 pub fn payout(cost: i64, lucky: i16, numbers: &[i16; 6]) -> Result<(i64, i16), String> {
-    if cost != COST
+    if !FACE_VALUES.contains(&cost)
         || !(1..=30).contains(&lucky)
         || numbers.iter().any(|number| !(1..=30).contains(number))
     {
@@ -113,7 +113,7 @@ pub fn generate(reveal: &Reveal, cost: i64, count: usize) -> Result<Vec<Card>, S
     if reveal.commitment.game != "scratch" {
         return Err("scratch proof has a different game".into());
     }
-    if cost != COST || !(1..=MAX_BATCH_CARDS).contains(&count) {
+    if !FACE_VALUES.contains(&cost) || !(1..=MAX_BATCH_CARDS).contains(&count) {
         return Err("invalid scratch purchase".into());
     }
     let mut entropy = reveal.entropy()?;
@@ -203,4 +203,31 @@ pub fn verify(value: &Value) -> Result<Value, String> {
         "prize": card.prize,
         "hits": card.hits,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_face_values_preserve_bonus_draws_and_scale_payouts() {
+        let seed = "00".repeat(32);
+        for (id, multiplier) in [("34", 10), ("3526", 100), ("2773", 1000)] {
+            let reveal = Reveal {
+                commitment: crate::proof::commit("scratch", id, &seed).unwrap(),
+                server_seed: seed.clone(),
+                client_seed: seed.clone(),
+            };
+            for cost in FACE_VALUES {
+                assert_eq!(payout(cost, 4, &[4; 6]).unwrap(), (21 * cost, 6));
+                assert_eq!(
+                    rewards(&reveal, cost, 1, REWARD_VERSION).unwrap(),
+                    vec![Some(Reward::Beans {
+                        amount: cost * multiplier
+                    })]
+                );
+            }
+            assert!(generate(&reveal, 2, 1).is_err());
+        }
+    }
 }
