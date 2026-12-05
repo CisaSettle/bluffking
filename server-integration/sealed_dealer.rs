@@ -283,7 +283,10 @@ pub fn validate_final_deck(
 ) -> Result<(), String> {
     let size = mental_poker::card_id::deck_size(variant);
     if deck.cards.len() != size
-        || deck.cards.iter().any(|&card| !mental_poker::card_id::contains(variant, card))
+        || deck
+            .cards
+            .iter()
+            .any(|&card| !mental_poker::card_id::contains(variant, card))
         || deck
             .cards
             .iter()
@@ -671,7 +674,8 @@ async fn create_hand(
     let mut hands = state.hands.write().await;
     hands.drop_idle(std::time::Instant::now());
     if let Some(existing) = hands.get(&request.hand_id) {
-        if existing.variant != request.variant || existing.seats != seats
+        if existing.variant != request.variant
+            || existing.seats != seats
             || existing.bot_seats != bot_seats
             || existing.client_seeds != request.client_seeds
             || existing.seed_commit != request.seed_commit
@@ -690,9 +694,9 @@ async fn create_hand(
     // restarted after the commit) and not another hand's.
     let committed = state.commits.write().await.remove(&request.hand_id);
     let Some(pending) = committed.filter(|pending| {
-        pending.locked.variant() == request.variant && pending.locked.commit() == request.seed_commit
-    })
-    else {
+        pending.locked.variant() == request.variant
+            && pending.locked.commit() == request.seed_commit
+    }) else {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error":"hand_not_committed"})),
@@ -752,9 +756,10 @@ async fn commit_hand(
     let master = crate::pf_dealing::os_random_32();
     let hand_id = request.hand_id;
     let variant = request.variant;
-    let Ok(locked) =
-        tokio::task::spawn_blocking(move || mental_poker::pf2::LockedDeck::for_variant(&master, hand_id, variant))
-            .await
+    let Ok(locked) = tokio::task::spawn_blocking(move || {
+        mental_poker::pf2::LockedDeck::for_variant(&master, hand_id, variant)
+    })
+    .await
     else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
@@ -1220,7 +1225,11 @@ impl SealedDealerClient {
         .map_err(|e| e.to_string())
     }
 
-    pub async fn commit_hand(&self, hand_id: Uuid, variant: engine::PokerVariant) -> Result<[u8; 32], String> {
+    pub async fn commit_hand(
+        &self,
+        hand_id: Uuid,
+        variant: engine::PokerVariant,
+    ) -> Result<[u8; 32], String> {
         let response: CommitHandResponse = self
             .send_with_retry(
                 self.request(

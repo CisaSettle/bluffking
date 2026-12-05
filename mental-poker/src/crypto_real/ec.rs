@@ -377,7 +377,10 @@ mod poker_deck_tests {
             assert_eq!(ct.to_wire().c2, standard[id as usize].to_wire().c2);
         }
         for id in 0..=u8::MAX {
-            assert_eq!(crate::card_id::contains(manifest, id), expected.contains(&id));
+            assert_eq!(
+                crate::card_id::contains(manifest, id),
+                expected.contains(&id)
+            );
         }
     }
 

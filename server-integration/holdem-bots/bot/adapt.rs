@@ -514,16 +514,15 @@ pub fn runout_luck(
 #[allow(clippy::too_many_arguments)]
 pub fn observe_hand(
     beans: bool,
-    squid: bool,
     big_blind: u32,
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
-    is_bot: impl Fn(PlayerId) -> bool,
+    bot_squid: impl Fn(PlayerId) -> Option<bool>,
     humans: impl IntoIterator<Item = HumanResult>,
     bots: impl IntoIterator<Item = BotResult>,
 ) {
     let humans: Vec<HumanResult> = humans.into_iter().collect();
-    observe_openings(beans, squid, big_blind, streets, dealt, &humans, bots);
+    observe_openings(beans, &bot_squid, big_blind, streets, dealt, &humans, bots);
     let bb = f64::from(big_blind.max(1));
     let four_bet_pot = streets
         .iter()
@@ -572,22 +571,28 @@ pub fn observe_hand(
             let Some(line) = line(*street, facts, index, big_blind, all_in, four_bet_pot) else {
                 continue;
             };
-            let responses = facts[index + 1..]
+            // A later raise changes whose wager subsequent seats are answering.
+            let after = &facts[index + 1..];
+            let direct = after
                 .iter()
-                .filter(|f| f.player_id != h.player);
-            let (mut bot_faced, mut bot_continued, mut human_continued) = (false, false, false);
+                .position(|f| f.increased_bet)
+                .map_or(after, |raise| &after[..=raise]);
+            let responses = direct.iter().filter(|f| f.player_id != h.player);
+            let mut faced = [false; 2];
+            let mut continued_scopes = [false; 2];
+            let mut human_continued = false;
             for f in responses {
                 let continued = f.action != PlayerAction::Fold;
-                if is_bot(f.player_id) {
-                    bot_faced = true;
-                    bot_continued |= continued;
+                if let Some(squid) = bot_squid(f.player_id) {
+                    faced[usize::from(squid)] = true;
+                    continued_scopes[usize::from(squid)] |= continued;
                 } else {
                     human_continued |= continued;
                 }
             }
-            let outcome = if !bot_faced {
+            let outcome = if !faced.contains(&true) {
                 continue;
-            } else if bot_continued {
+            } else if continued_scopes.contains(&true) {
                 if net <= 0.0 {
                     // Earlier streets keep draws that are not bluffs.
                     if h.bluff && *street == Street::River {
@@ -595,7 +600,11 @@ pub fn observe_hand(
                     } else {
                         Outcome::ContestedLost
                     }
-                } else if took_pot || dealt.iter().all(|p| !is_bot(*p) || folded.contains(p)) {
+                } else if took_pot
+                    || dealt
+                        .iter()
+                        .all(|p| bot_squid(*p).is_none() || folded.contains(p))
+                {
                     // The bots continued here and folded to a later line:
                     // that later line carries the evidence, not this one
                     // (also when only another human paid the human off).
@@ -613,45 +622,56 @@ pub fn observe_hand(
             // it took a token worth ten times the pot, so the line most used
             // against the bots never moved their defence. A call that loses
             // gives up the token either way: only folds carry it.
-            let net = match outcome {
-                Outcome::Uncontested => net + h.token.max(0.0),
-                _ => net,
+            let scopes = if matches!(outcome, Outcome::Uncontested) {
+                faced
+            } else {
+                continued_scopes
             };
-            let mut lines = [false; 4];
-            let first = river_shove_line(&facts[index], 0, four_bet_pot);
-            if *street == Street::River && all_in && !human_continued {
-                for response in facts[index + 1..]
-                    .iter()
-                    .take_while(|f| !f.increased_bet)
-                    .filter(|f| is_bot(f.player_id) && f.to_call_before.0 > 0)
-                {
-                    let call = response.to_call_before.0.min(response.stack_before.0);
-                    let matched = river_shove_line(&facts[index], call, four_bet_pot);
-                    lines[usize::from(matched - first)] = true;
-                }
-            }
-            let matched_lines = lines
+            for squid in [false, true]
                 .into_iter()
-                .enumerate()
-                .filter_map(|(size, matched)| matched.then_some(first + size as u8));
-            for line in [
-                Some(line),
-                big_line(*street, &facts[index], big_blind)
-                    .map(|line| postflop_line(line, four_bet_pot)),
-            ]
-            .into_iter()
-            .flatten()
-            .chain(matched_lines)
+                .filter(|&s| scopes[usize::from(s)])
             {
-                crate::bot_adapt::observe(Observation {
-                    game: game(squid),
-                    beans,
-                    line,
-                    user: h.user,
-                    risked: risked as f64 / bb,
-                    net: net / bb,
-                    outcome,
-                });
+                let net = match outcome {
+                    Outcome::Uncontested if squid => net + h.token.max(0.0),
+                    _ => net,
+                };
+                let mut lines = [false; 4];
+                let first = river_shove_line(&facts[index], 0, four_bet_pot);
+                if *street == Street::River && all_in && !human_continued {
+                    for response in direct.iter().take_while(|f| !f.increased_bet).filter(|f| {
+                        bot_squid(f.player_id) == Some(squid)
+                            && f.to_call_before.0 > 0
+                            && (matches!(outcome, Outcome::Uncontested)
+                                || f.action != PlayerAction::Fold)
+                    }) {
+                        let call = response.to_call_before.0.min(response.stack_before.0);
+                        let matched = river_shove_line(&facts[index], call, four_bet_pot);
+                        lines[usize::from(matched - first)] = true;
+                    }
+                }
+                let matched_lines = lines
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(size, matched)| matched.then_some(first + size as u8));
+                for line in [
+                    Some(line),
+                    big_line(*street, &facts[index], big_blind)
+                        .map(|line| postflop_line(line, four_bet_pot)),
+                ]
+                .into_iter()
+                .flatten()
+                .chain(matched_lines)
+                {
+                    crate::bot_adapt::observe(Observation {
+                        game: game(squid),
+                        beans,
+                        line,
+                        user: h.user,
+                        risked: risked as f64 / bb,
+                        net: net / bb,
+                        outcome,
+                    });
+                }
             }
         }
     }
@@ -663,7 +683,7 @@ pub fn observe_hand(
 /// and winning the hand while the bot lost it counts against that human.
 fn observe_openings(
     beans: bool,
-    squid: bool,
+    bot_squid: impl Fn(PlayerId) -> Option<bool>,
     big_blind: u32,
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
@@ -679,6 +699,9 @@ fn observe_openings(
         .map(|f| f.player_id)
         .collect();
     for b in bots {
+        let Some(squid) = bot_squid(b.player) else {
+            continue;
+        };
         let risked = (i64::from(b.start) + i64::from(b.awarded) - b.end).max(0) as u64;
         if risked == 0 {
             continue;
@@ -709,7 +732,7 @@ fn observe_openings(
             };
             // The bot's bet took the token with the pot, as a human's does.
             let net = match outcome {
-                Outcome::Uncontested => net + b.token.max(0.0),
+                Outcome::Uncontested if squid => net + b.token.max(0.0),
                 _ => net,
             };
             let mut seen = HashSet::new();
@@ -873,6 +896,93 @@ mod tests {
     use crate::bot::BotPersona;
 
     #[test]
+    fn overpot_folds_train_only_the_responding_seats_context() {
+        let player = PlayerId(1);
+        let other = PlayerId(2);
+        let responder = PlayerId(3);
+        let user = Uuid::new_v4();
+        let stranger = Uuid::new_v4();
+        let bet = StreetActionFact {
+            player_id: player,
+            action: PlayerAction::Raise {
+                amount: engine::Chips(120),
+            },
+            amount: engine::Chips(120),
+            committed_to: engine::Chips(120),
+            stack_before: engine::Chips(300),
+            stack_after: engine::Chips(180),
+            to_call_before: engine::Chips::ZERO,
+            pot_before: engine::Chips(100),
+            increased_bet: true,
+            full_raise: true,
+        };
+        let fold = StreetActionFact {
+            player_id: responder,
+            action: PlayerAction::Fold,
+            amount: engine::Chips::ZERO,
+            committed_to: engine::Chips::ZERO,
+            stack_before: engine::Chips(300),
+            stack_after: engine::Chips(300),
+            to_call_before: bet.amount,
+            pot_before: engine::Chips(220),
+            increased_bet: false,
+            full_raise: false,
+        };
+        let streets = [
+            (
+                Street::Turn,
+                vec![StreetActionFact {
+                    player_id: other,
+                    ..fold.clone()
+                }],
+            ),
+            (Street::River, vec![bet.clone(), fold]),
+        ];
+        for _ in 0..12 {
+            observe_hand(
+                true,
+                10,
+                &streets,
+                &[player, other, responder],
+                |id| {
+                    if id == responder {
+                        Some(false)
+                    } else if id == other {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                },
+                [HumanResult {
+                    player,
+                    user,
+                    start: 350,
+                    end: 400,
+                    awarded: 220,
+                    luck: 0.0,
+                    token: 80.0,
+                    bluff: false,
+                }],
+                [],
+            );
+        }
+        let read = |user, squid| {
+            facing_pressure(
+                |line, id| player_pressure(BotPersona::Shark, true, squid, line, id),
+                Street::River,
+                std::slice::from_ref(&bet),
+                10,
+                120,
+                false,
+                |_| Some((Some(user), false)),
+            )
+        };
+        assert!(read(user, false) > 0.0);
+        assert_eq!(read(user, true), 0.0);
+        assert_eq!(read(stranger, false), 0.0);
+    }
+
+    #[test]
     fn repeated_river_shoves_adapt_only_the_players_matched_size() {
         let user = Uuid::new_v4();
         let stranger = Uuid::new_v4();
@@ -916,11 +1026,14 @@ mod tests {
             };
             observe_hand(
                 true,
-                false,
                 10,
                 &[(Street::River, vec![large.clone(), call_fact])],
-                &[PlayerId(1), PlayerId(2)],
-                |id| id == PlayerId(2),
+                &[PlayerId(1), PlayerId(2), PlayerId(3)],
+                |id| match id.inner() {
+                    2 => Some(false),
+                    3 => Some(true),
+                    _ => None,
+                },
                 [HumanResult {
                     player: PlayerId(1),
                     user: person,
@@ -950,6 +1063,17 @@ mod tests {
         assert_eq!(pressure(large.clone(), 80, user, false), 0.0);
         assert_eq!(pressure(large.clone(), 250, user, true), 0.0);
         assert_eq!(pressure(large.clone(), 250, stranger, false), 0.0);
+        // A second bot still contesting a squid token never answered this wager.
+        assert_eq!(
+            player_pressure(
+                BotPersona::Shark,
+                true,
+                true,
+                river_shove_line(&large, 250, false),
+                Some(user)
+            ),
+            0.0
+        );
         let short_stack_opponent = Uuid::new_v4();
         for _ in 0..13 {
             settle(short_stack_opponent, 80);

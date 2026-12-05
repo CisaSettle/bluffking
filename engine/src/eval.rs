@@ -215,7 +215,10 @@ pub(crate) fn rank_players_by_variant(
         .map(|(id, hole)| (*id, crate::shortdeck::rank(hole, board)))
         .collect();
     ranked.sort_by_key(|&(_, value)| Reverse(value));
-    ranked.into_iter().map(|(id, value)| (id, value.into())).collect()
+    ranked
+        .into_iter()
+        .map(|(id, value)| (id, value.into()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------

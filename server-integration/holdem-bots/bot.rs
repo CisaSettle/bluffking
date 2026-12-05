@@ -1140,11 +1140,13 @@ fn review(
     action: PlayerAction,
     opponents: Option<&OpponentModel<'_>>,
 ) -> PlayerAction {
-    let action = commitment::discipline(ctx, action, opponents);
-    let defended = squid_defense::defend(ctx, action.clone());
-    let action = seven_deuce::open(ctx, action, defended);
-    let action = squid_defense::attack(ctx, action, opponents);
-    adapt::restrain_open(ctx, action)
+    squid_defense::with_showdown_memo(|| {
+        let action = commitment::discipline(ctx, action, opponents);
+        let defended = squid_defense::defend(ctx, action.clone());
+        let action = seven_deuce::open(ctx, action, defended);
+        let action = squid_defense::attack(ctx, action, opponents);
+        adapt::restrain_open(ctx, action)
+    })
 }
 
 /// Decide the bot's action given a `DecisionContext`.
@@ -1269,7 +1271,7 @@ fn holding_has_value(hole: HoleCards, board: &BoardCards, made: MadeHand) -> boo
 /// Four or more board cards of one suit (one-card flushes are live).
 fn board_has_four_flush(board: &BoardCards) -> bool {
     let mut suit_counts = [0u8; 4];
-    for c in board.all_cards() {
+    for c in board_cards(board) {
         suit_counts[c.suit as usize] += 1;
     }
     suit_counts.iter().any(|&n| n >= 4)

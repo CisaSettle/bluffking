@@ -354,7 +354,7 @@ pub struct ReachProfile {
 fn river_bluff_priority(hole: HoleCards, board: &BoardCards) -> f64 {
     let mut counts = [0u8; 4];
     let mut present = [[false; 13]; 4];
-    for c in board.all_cards() {
+    for c in board_cards(board) {
         counts[c.suit as usize] += 1;
         present[c.suit as usize][rank_index(c.rank) as usize] = true;
     }
@@ -395,8 +395,7 @@ pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
     let score = postflop_score(ctx.hole, ctx.board, &be);
     let board_cards = ctx.board.all_cards();
     // One weight per hand class (169), looked up per combination.
-    let mut class_weights: std::collections::HashMap<(Rank, Rank, bool), f64> =
-        std::collections::HashMap::with_capacity(169);
+    let mut class_weights = [None; CLASS_SLOTS];
     let mut total = 0.0;
     let mut below = 0.0;
     let mut ties = 0.0;
@@ -422,12 +421,17 @@ pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
             }
             let hole = HoleCards { card1: a, card2: b };
             let class = hand_class(hole);
-            let w = *class_weights.entry(class).or_insert_with(|| {
+            let w = *class_weights[class_slot(class)].get_or_insert_with(|| {
                 reach
                     .as_ref()
                     .and_then(|r| r.weight(ctx.seat, hole))
                     .unwrap_or_else(|| reach_weight(role, class))
             });
+            // Line likelihoods are finite and positive, so a class weight at
+            // or below zero leaves the product at or below zero too.
+            if w <= 0.0 {
+                continue;
+            }
             let w = w * line.as_ref().map_or(1.0, |line| line.weight(hole));
             if w <= 0.0 {
                 continue;

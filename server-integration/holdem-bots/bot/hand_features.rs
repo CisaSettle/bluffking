@@ -100,19 +100,11 @@ pub(super) fn pseudo_two_pair_below_board_top(
     hole: HoleCards,
     board: &BoardCards,
 ) -> Option<MadeHand> {
-    let cards = board.all_cards();
-    let mut rank_counts = [0u8; 13];
-    for card in &cards {
-        rank_counts[rank_index(card.rank) as usize] += 1;
-    }
-    let paired_ranks: Vec<usize> = rank_counts
-        .iter()
-        .enumerate()
-        .filter_map(|(rank, &count)| (count >= 2).then_some(rank))
-        .collect();
+    let rank_counts = board_rank_counts(board);
+    let paired_ranks = rank_counts.iter().filter(|&&count| count >= 2).count();
     // One or two paired ranks on the board, each a plain pair (a tripled rank
     // cannot combine with a hole pair into a seven-card TwoPair).
-    if !matches!(paired_ranks.len(), 1 | 2) || paired_ranks.iter().any(|&r| rank_counts[r] != 2) {
+    if !matches!(paired_ranks, 1 | 2) || rank_counts.iter().any(|&count| count > 2) {
         return None;
     }
     let top = board_top_rank_idx(board);
@@ -145,11 +137,7 @@ pub(super) fn board_supplies_made_hand(
     hole: HoleCards,
     board: &BoardCards,
 ) -> bool {
-    let cards = board.all_cards();
-    let mut rank_counts = [0u8; 13];
-    for card in &cards {
-        rank_counts[rank_index(card.rank) as usize] += 1;
-    }
+    let rank_counts = board_rank_counts(board);
 
     // `rank` is the final seven-card category, not the board's category. This
     // makes the multiplicity checks deliberately asymmetric:
@@ -181,6 +169,22 @@ pub(super) fn board_supplies_made_hand(
         | HandRank::StraightFlush(_) => rank_board_only(board) == Some(rank),
         HandRank::HighCard(_) => false,
     }
+}
+
+/// The community cards in [`BoardCards::all_cards`] order, without
+/// allocating.
+pub(super) fn board_cards(board: &BoardCards) -> impl Iterator<Item = engine::Card> + '_ {
+    let flop = board.flop.iter().flatten();
+    flop.chain(&board.turn).chain(&board.river).copied()
+}
+
+/// Cards of each rank (by [`rank_index`]) among the community cards.
+pub(super) fn board_rank_counts(board: &BoardCards) -> [u8; 13] {
+    let mut rank_counts = [0u8; 13];
+    for card in board_cards(board) {
+        rank_counts[rank_index(card.rank) as usize] += 1;
+    }
+    rank_counts
 }
 
 /// Highest and second-highest ranks with at least two cards.

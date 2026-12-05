@@ -411,7 +411,11 @@ impl LockedDeck {
             return Err(Error::Context);
         }
         restrict(&mut self.locked.shuffle, &context);
-        self.commit = commit_of(&context, &self.locked.public_key, &self.locked.shuffle.output);
+        self.commit = commit_of(
+            &context,
+            &self.locked.public_key,
+            &self.locked.shuffle.output,
+        );
         self.context = context;
         Ok(())
     }

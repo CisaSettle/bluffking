@@ -476,13 +476,13 @@ fn own_call_cutoffs(
         })
         .filter(|c| !board.contains(c))
         .collect();
-    let mut classes = std::collections::HashMap::with_capacity(169);
+    let mut classes = [None; CLASS_SLOTS];
     let mut range: Vec<(HoleCards, f64)> = Vec::with_capacity(1_326);
     for (i, &a) in cards.iter().enumerate() {
         for &b in &cards[i + 1..] {
             let hole = HoleCards::new(a, b);
             let class = hand_class(hole);
-            let weight = *classes.entry(class).or_insert_with(|| {
+            let weight = *classes[class_slot(class)].get_or_insert_with(|| {
                 reach
                     .and_then(|r| r.weight(ctx.seat, hole))
                     .unwrap_or_else(|| role.map_or(1.0, |role| reach_weight(role, class)))
@@ -563,7 +563,7 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
         })
         .filter(|c| !dead.contains(c))
         .collect();
-    let mut classes = std::collections::HashMap::with_capacity(169);
+    let mut classes = [None; CLASS_SLOTS];
     let mut total = 0.0;
     let mut wins = 0.0;
     let mut prior_sum = 0.0;
@@ -575,7 +575,7 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
         for &b in &cards[i + 1..] {
             let hole = HoleCards::new(a, b);
             let class = hand_class(hole);
-            let prior = *classes.entry(class).or_insert_with(|| {
+            let prior = *classes[class_slot(class)].get_or_insert_with(|| {
                 reach
                     .as_ref()
                     .and_then(|r| r.weight(villain.seat, hole))

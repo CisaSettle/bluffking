@@ -495,6 +495,9 @@ pub(super) fn keep_strongest(
     apply_strength_evidence(combos, weights, board, fraction, false);
 }
 
+/// Share of its weight a strong draw keeps at least.
+const DRAW_KEEP: f64 = 0.55;
+
 fn apply_strength_evidence(
     combos: &[HoleCards],
     weights: &mut Vec<f64>,
@@ -521,11 +524,13 @@ fn apply_strength_evidence(
         let group: f64 = ranked[begin..end].iter().map(|(i, _)| weights[*i]).sum();
         let share = ((fraction * total - cumulative) / group.max(1e-12)).clamp(0.0, 1.0);
         for &(i, _) in &ranked[begin..end] {
-            let draw = if draw_strength(combos[i], board) >= 8 {
-                0.55
-            } else {
-                0.0
-            };
+            // The draw floor only matters below it (NaN still takes the max).
+            let draw =
+                if (share.is_nan() || share < DRAW_KEEP) && draw_strength(combos[i], board) >= 8 {
+                    DRAW_KEEP
+                } else {
+                    0.0
+                };
             let continuing = share.max(draw);
             next[i] *= 0.04 + 0.96 * if folded { 1.0 - continuing } else { continuing };
         }
@@ -535,7 +540,7 @@ fn apply_strength_evidence(
     *weights = next;
 }
 
-/// Opponent ranges prepared once for repeated [`sample_holes`] draws: each
+/// Opponent ranges prepared once for repeated [`sample_holes_into`] draws: each
 /// pool's total and, when every weight is finite and non-negative, its running
 /// sums for a binary search.
 pub(super) struct HolePools<'a> {
@@ -605,15 +610,29 @@ fn draw_hole(pool: &[(HoleCards, f64)], prefix: Option<&[f64]>, draw: f64) -> Op
     })
 }
 
+#[cfg(test)]
+pub(super) fn sample_holes(pools: &HolePools<'_>, rng: &mut StdRng) -> Option<Vec<HoleCards>> {
+    let mut result = Vec::with_capacity(pools.pools.len());
+    sample_holes_into(pools, rng, &mut result).then_some(result)
+}
+
 /// Sample joint holdings by rejection of the ENTIRE independently drawn tuple.
 /// Sequentially renormalizing later seats would bias conflicting narrow ranges.
-pub(super) fn sample_holes(pools: &HolePools<'_>, rng: &mut StdRng) -> Option<Vec<HoleCards>> {
+/// Writes into `result`, a buffer the caller reuses across trials; `false`
+/// when no tuple was drawn.
+pub(super) fn sample_holes_into(
+    pools: &HolePools<'_>,
+    rng: &mut StdRng,
+    result: &mut Vec<HoleCards>,
+) -> bool {
     for _ in 0..64 {
         let mut used = 0;
-        let mut result = Vec::with_capacity(pools.pools.len());
+        result.clear();
         for ((pool, total), prefix) in pools.pools.iter().zip(&pools.totals).zip(&pools.prefix) {
             let draw = rng.gen::<f64>() * total;
-            let h = draw_hole(pool, prefix.as_deref(), draw)?;
+            let Some(h) = draw_hole(pool, prefix.as_deref(), draw) else {
+                return false;
+            };
             if used & mask(h) != 0 {
                 break;
             }
@@ -621,10 +640,10 @@ pub(super) fn sample_holes(pools: &HolePools<'_>, rng: &mut StdRng) -> Option<Ve
             result.push(h);
         }
         if result.len() == pools.pools.len() {
-            return Some(result);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Actual contributed layers, including uncalled refunds. Main-pot ties do not
@@ -696,7 +715,15 @@ fn payouts(paid: &[u32], ranks: &[Option<HandRank>], ante: u32) -> (Vec<f64>, Op
 
 struct Forecast<'a> {
     public: &'a SquidPublic,
-    outcomes: Vec<Vec<Vec<u32>>>,
+    outcomes: Vec<Vec<Outcome>>,
+}
+
+/// One sampled end of the squid round: final marks, and the transfer weight of
+/// every roster seat then every banked holder, with their sum.
+struct Outcome {
+    marks: Vec<u32>,
+    weights: Vec<u64>,
+    sum: u64,
 }
 impl<'a> Forecast<'a> {
     fn new(p: &'a SquidPublic) -> Option<Self> {
@@ -760,7 +787,29 @@ impl<'a> Forecast<'a> {
                 if marks.iter().filter(|&&m| m == 0).count() > 1 && (!p.blood || left > 0) {
                     marks.fill(1);
                 }
-                samples.push(marks);
+                let weights: Vec<u64> = marks
+                    .iter()
+                    .map(|&m| {
+                        if p.blood {
+                            u64::from(m) * if m >= 3 { 2 } else { 1 }
+                        } else {
+                            u64::from(m > 0)
+                        }
+                    })
+                    .chain(p.banked.iter().map(|(marks, _)| {
+                        if p.blood {
+                            u64::from(*marks) * if *marks >= 3 { 2 } else { 1 }
+                        } else {
+                            1
+                        }
+                    }))
+                    .collect();
+                let sum = weights.iter().sum::<u64>();
+                samples.push(Outcome {
+                    marks,
+                    weights,
+                    sum,
+                });
             }
             outcomes.push(samples);
         }
@@ -783,40 +832,27 @@ impl<'a> Forecast<'a> {
                 .unwrap_or(p.seats.len() + 1),
         };
         let mut value = 0.0;
-        for marks in &self.outcomes[winner] {
-            let weights: Vec<u64> = marks
-                .iter()
-                .map(|&m| {
-                    if p.blood {
-                        u64::from(m) * if m >= 3 { 2 } else { 1 }
-                    } else {
-                        u64::from(m > 0)
-                    }
-                })
-                .chain(p.banked.iter().map(|(marks, _)| {
-                    if p.blood {
-                        u64::from(*marks) * if *marks >= 3 { 2 } else { 1 }
-                    } else {
-                        1
-                    }
-                }))
-                .collect();
-            let sum = weights.iter().sum::<u64>();
+        // The post-hand balances every sample starts from.
+        let start: Vec<u64> = p
+            .seats
+            .iter()
+            .enumerate()
+            .map(|(i, seat)| {
+                stacks
+                    .iter()
+                    .find(|(s, _)| s == seat)
+                    .map_or(u64::from(p.stacks[i]), |(_, v)| v.max(0.0) as u64)
+            })
+            .chain(p.banked.iter().map(|(_, stack)| u64::from(*stack)))
+            .collect();
+        let mut balances: Vec<u64> = Vec::with_capacity(start.len());
+        for outcome in &self.outcomes[winner] {
+            let (marks, weights, sum) = (&outcome.marks, &outcome.weights, outcome.sum);
             if sum == 0 {
                 continue;
             }
-            let mut balances: Vec<u64> = p
-                .seats
-                .iter()
-                .enumerate()
-                .map(|(i, seat)| {
-                    stacks
-                        .iter()
-                        .find(|(s, _)| s == seat)
-                        .map_or(u64::from(p.stacks[i]), |(_, v)| v.max(0.0) as u64)
-                })
-                .chain(p.banked.iter().map(|(_, stack)| u64::from(*stack)))
-                .collect();
+            balances.clear();
+            balances.extend_from_slice(&start);
             for (loser, &mark) in marks.iter().enumerate() {
                 if mark != 0 {
                     continue;
@@ -929,7 +965,9 @@ pub(super) fn defend(
                 .contributions
                 .iter()
                 .find(|(seat, _)| *seat == s.seat)
-                .map(|(_, n)| *n + committed.map_or(0, |(b, behind)| if b == s.seat { behind } else { 0 }))
+                .map(|(_, n)| {
+                    *n + committed.map_or(0, |(b, behind)| if b == s.seat { behind } else { 0 })
+                })
         })
         .collect();
     let mut paid = paid?;
@@ -982,14 +1020,25 @@ pub(super) fn defend(
     let mut squares = 0.0;
     let mut total_weight = 0.0;
     let mut trials = 0;
+    // Per-trial buffers, reset to the same starting values every trial.
+    let mut ranks: Vec<Option<HandRank>> = Vec::with_capacity(seats.len());
+    let mut call_paid: Vec<u32> = Vec::with_capacity(seats.len());
+    let mut fold_paid: Vec<u32> = Vec::with_capacity(seats.len());
+    let mut added: Vec<u32> = Vec::with_capacity(seats.len());
+    let mut call_stacks: Vec<(u8, f64)> = Vec::with_capacity(seats.len());
+    let mut fold_stacks: Vec<(u8, f64)> = Vec::with_capacity(seats.len());
     let mut evaluate =
         |holes: &[HoleCards], board: &BoardCards, weight: f64, rng: &mut StdRng| -> Option<()> {
             let be = engine::eval::board_eval(board);
-            let mut ranks = vec![None; seats.len()];
+            ranks.clear();
+            ranks.resize(seats.len(), None);
             ranks[hero] = Some(engine::eval::rank_with_board(&be, &ctx.hole));
-            let mut call_paid = called.clone();
-            let mut fold_paid = paid.clone();
-            let mut added = vec![0; seats.len()];
+            call_paid.clear();
+            call_paid.extend_from_slice(&called);
+            fold_paid.clear();
+            fold_paid.extend_from_slice(&paid);
+            added.clear();
+            added.resize(seats.len(), 0);
             for (s, h) in live.iter().zip(holes) {
                 let i = seats.iter().position(|x| x.seat == s.seat)?;
                 let cost = current_bet
@@ -1007,29 +1056,23 @@ pub(super) fn defend(
             let (fold_won, fold_winner) = payouts(&fold_paid, &ranks, ante);
             let mut delta = won[hero] - f64::from(call) - fold_won[hero];
             if let Some(f) = &forecast {
-                let call_stacks: Vec<_> = seats
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        (
-                            s.seat,
-                            f64::from(s.stack)
-                                - f64::from(added[i])
-                                - if i == hero { f64::from(call) } else { 0.0 }
-                                + won[i],
-                        )
-                    })
-                    .collect();
-                let fold_stacks: Vec<_> = seats
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| {
-                        (
-                            s.seat,
-                            f64::from(s.stack) - f64::from(added[i]) + fold_won[i],
-                        )
-                    })
-                    .collect();
+                call_stacks.clear();
+                call_stacks.extend(seats.iter().enumerate().map(|(i, s)| {
+                    (
+                        s.seat,
+                        f64::from(s.stack)
+                            - f64::from(added[i])
+                            - if i == hero { f64::from(call) } else { 0.0 }
+                            + won[i],
+                    )
+                }));
+                fold_stacks.clear();
+                fold_stacks.extend(seats.iter().enumerate().map(|(i, s)| {
+                    (
+                        s.seat,
+                        f64::from(s.stack) - f64::from(added[i]) + fold_won[i],
+                    )
+                }));
                 let squid_delta =
                     f.value(ctx.seat, call_winner.map(|i| seats[i].seat), &call_stacks)
                         - f.value(ctx.seat, fold_winner.map(|i| seats[i].seat), &fold_stacks);
@@ -1063,18 +1106,21 @@ pub(super) fn defend(
         }
     } else {
         let sampling = HolePools::new(&pools);
+        // Per-trial buffers, refilled in the same order every trial.
+        let board_cards = ctx.board.all_cards();
+        let mut holes = Vec::with_capacity(pools.len());
+        let mut rest: Vec<Card> = Vec::with_capacity(deck.len());
+        let mut cards: Vec<Card> = Vec::with_capacity(5);
         for _ in 0..512 {
-            let Some(holes) = sample_holes(&sampling, &mut rng) else {
+            if !sample_holes_into(&sampling, &mut rng, &mut holes) {
                 continue;
-            };
-            let mut cards = ctx.board.all_cards();
+            }
+            cards.clear();
+            cards.extend_from_slice(&board_cards);
             if cards.len() < 5 {
                 let used = holes.iter().fold(known, |m, h| m | mask(*h));
-                let mut rest: Vec<_> = deck
-                    .iter()
-                    .copied()
-                    .filter(|c| used & card_bit(*c) == 0)
-                    .collect();
+                rest.clear();
+                rest.extend(deck.iter().copied().filter(|c| used & card_bit(*c) == 0));
                 rest.shuffle(&mut rng);
                 cards.extend(rest.iter().take(5 - cards.len()));
             }

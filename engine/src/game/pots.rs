@@ -1195,7 +1195,14 @@ pub fn distribute_pots(
     button_order: &HashMap<u64, usize>,
     forfeiters: &HashSet<u64>,
 ) -> Vec<PotResult> {
-    distribute_variant_pots(PokerVariant::Holdem, pots, eligible_with_cards, board, button_order, forfeiters)
+    distribute_variant_pots(
+        PokerVariant::Holdem,
+        pots,
+        eligible_with_cards,
+        board,
+        button_order,
+        forfeiters,
+    )
 }
 
 fn distribute_variant_pots(
@@ -1692,8 +1699,7 @@ mod premium_bounty_tests {
 
     #[test]
     fn host_insurance_funds_shortage_without_changing_pot_awards() {
-        let (mut hand, mut result) =
-            fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
+        let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
         let awards = result.chips_awarded.clone();
         let contract = HostInsurance {
             host: PlayerId(2),
@@ -1723,8 +1729,7 @@ mod premium_bounty_tests {
 
     #[test]
     fn insurance_preserves_the_quoted_premium_when_rake_reduces_the_tied_award() {
-        let (mut hand, mut result) =
-            fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
+        let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
         result.final_stacks = HashMap::from([(1, 45), (2, 45)]);
         assert!(hand.apply_host_insurance(
             &mut result,

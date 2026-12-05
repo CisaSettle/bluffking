@@ -129,7 +129,11 @@ impl std::ops::Deref for PriorityOrder {
     }
 }
 
-fn class_slot((high, low, suited): (Rank, Rank, bool)) -> usize {
+/// Number of [`class_slot`] indices: every `(high, low, suited)` triple.
+pub(super) const CLASS_SLOTS: usize = 13 * 13 * 2;
+
+/// Dense index of a hand class, for per-class tables.
+pub(super) fn class_slot((high, low, suited): (Rank, Rank, bool)) -> usize {
     ((rank_index(high) * 13 + rank_index(low)) * 2) as usize + usize::from(suited)
 }
 

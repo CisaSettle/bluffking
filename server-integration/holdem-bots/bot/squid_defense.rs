@@ -23,12 +23,13 @@
 //! The room's 7-2 bounty is priced here as the same kind of side value of
 //! winning the pot ([`seven_deuce::win_bonus`]).
 
-use super::all_in::{card_bit, keep_strongest, mask, sample_holes, HolePools};
+use super::all_in::{card_bit, keep_strongest, mask, sample_holes_into, HolePools};
 use super::commitment::street_index;
 use super::opening_read::{self, OpeningReads};
 use super::*;
 use engine::{Card, Suit};
 use rand::{seq::SliceRandom, Rng, RngCore, SeedableRng};
+use std::cell::RefCell;
 
 /// Public squid pricing for the actor, supplied by the session.
 #[derive(Clone, Debug, Default)]
@@ -472,11 +473,64 @@ pub(super) fn attack(
     }
 }
 
+/// The [`showdown`] inputs that vary within one review: the opponents' seats,
+/// the aggressor and the bits of each `continues` share.
+type ShowdownKey = (Vec<u8>, Option<u8>, Option<Vec<u64>>);
+type ShowdownMemo = Vec<(ShowdownKey, Option<(f64, f64)>)>;
+
+thread_local! {
+    /// [`showdown`] results of the review running on this thread, if any.
+    static SHOWDOWN_MEMO: RefCell<Option<ShowdownMemo>> = const { RefCell::new(None) };
+}
+
+/// Run `review` with [`showdown`] remembering its results. The layers of one
+/// review read the same context and reseed the simulation from [`SEED`], so a
+/// repeated call (a call discipline folded, then the squid defence prices
+/// again) returns exactly what recomputing it would.
+pub(super) fn with_showdown_memo<R>(review: impl FnOnce() -> R) -> R {
+    struct Restore(Option<ShowdownMemo>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SHOWDOWN_MEMO.with(|memo| *memo.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(SHOWDOWN_MEMO.with(|memo| memo.borrow_mut().replace(Vec::new())));
+    review()
+}
+
 /// Hero's outright-win chance and expected pot share against the modelled
 /// ranges of `opponents`, by a bounded joint simulation on a fixed seed.
 /// `continues` narrows each opponent further to the strongest share of its
 /// range that would answer a bet now.
 pub(super) fn showdown(
+    ctx: &DecisionContext<'_>,
+    opponents: &[&SeatPublic],
+    aggressor: Option<u8>,
+    continues: Option<&[f64]>,
+) -> Option<(f64, f64)> {
+    let key: ShowdownKey = (
+        opponents.iter().map(|s| s.seat).collect(),
+        aggressor,
+        continues.map(|c| c.iter().map(|share| share.to_bits()).collect()),
+    );
+    let cached = SHOWDOWN_MEMO.with(|memo| {
+        memo.borrow()
+            .as_ref()
+            .and_then(|memo| memo.iter().find(|(k, _)| *k == key).map(|(_, r)| *r))
+    });
+    if let Some(result) = cached {
+        return result;
+    }
+    let result = simulate_showdown(ctx, opponents, aggressor, continues);
+    SHOWDOWN_MEMO.with(|memo| {
+        if let Some(memo) = memo.borrow_mut().as_mut() {
+            memo.push((key, result));
+        }
+    });
+    result
+}
+
+fn simulate_showdown(
     ctx: &DecisionContext<'_>,
     opponents: &[&SeatPublic],
     aggressor: Option<u8>,
@@ -516,21 +570,24 @@ pub(super) fn showdown(
     let mut rng = StdRng::seed_from_u64(SEED);
     let (mut wins, mut shares, mut trials) = (0.0, 0.0, 0u32);
     let sampling = HolePools::new(&pools);
+    // Per-trial buffers, refilled in the same order every trial.
+    let board_cards = ctx.board.all_cards();
+    let mut holes = Vec::with_capacity(pools.len());
+    let mut rest: Vec<Card> = Vec::with_capacity(deck.len());
+    let mut cards: Vec<Card> = Vec::with_capacity(5);
     for _ in 0..TRIALS {
-        let Some(holes) = sample_holes(&sampling, &mut rng) else {
+        if !sample_holes_into(&sampling, &mut rng, &mut holes) {
             continue;
-        };
+        }
         let used = holes.iter().fold(known, |m, h| m | mask(*h));
-        let mut cards = ctx.board.all_cards();
+        cards.clear();
+        cards.extend_from_slice(&board_cards);
         if cards.len() < 5 {
-            let mut rest: Vec<Card> = deck
-                .iter()
-                .copied()
-                .filter(|c| used & card_bit(*c) == 0)
-                .collect();
+            rest.clear();
+            rest.extend(deck.iter().copied().filter(|c| used & card_bit(*c) == 0));
             rest.shuffle(&mut rng);
             let missing = 5 - cards.len();
-            cards.extend(rest.into_iter().take(missing));
+            cards.extend(rest.iter().take(missing));
         }
         let board = BoardCards {
             flop: Some([cards[0], cards[1], cards[2]]),
@@ -581,7 +638,11 @@ fn line_weights(
     } else {
         DEFAULT_WIDTH
     };
-    let width = width.max(if is_aggressor { mushroom::raise_width(ctx, seat) } else { 0.0 });
+    let width = width.max(if is_aggressor {
+        mushroom::raise_width(ctx, seat)
+    } else {
+        0.0
+    });
     let aggression = if read.aggression.is_finite() {
         read.aggression.clamp(0.0, 1.0)
     } else {
@@ -626,10 +687,14 @@ fn line_weights(
             pct = adapt::range_width(pct, pressure);
         }
         let order = rfi_priority_order(OpenBucket::Button);
+        // One evaluation per hand class (a pure function of the class here).
+        let mut by_class = [None; CLASS_SLOTS];
         for (w, h) in weights.iter_mut().zip(combos) {
             let hi = h.card1.rank.max(h.card2.rank);
             let lo = h.card1.rank.min(h.card2.rank);
-            *w = class_mix_in_order(order, (hi, lo, h.card1.suit == h.card2.suit), pct * 100.0);
+            let class = (hi, lo, h.card1.suit == h.card2.suit);
+            *w = *by_class[class_slot(class)]
+                .get_or_insert_with(|| class_mix_in_order(order, class, pct * 100.0));
         }
         if weights.iter().all(|w| *w <= 0.0) {
             weights.fill(1.0);

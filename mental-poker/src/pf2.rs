@@ -171,7 +171,8 @@ impl LockedDeck {
         positions: &[usize],
         rng: &mut R,
     ) -> Result<Bundle, Pf2Error> {
-        let order = public_order_for_variant(&self.commit, client_seeds, self.hand_id, self.variant);
+        let order =
+            public_order_for_variant(&self.commit, client_seeds, self.hand_id, self.variant);
         let openings = self
             .locked
             .openings(&order, positions, DEALER_PARTY.into(), DECRYPT_SCHEME, rng)
@@ -450,10 +451,15 @@ mod tests {
         let hand = LockedDeck::for_variant(&[7; 32], Uuid::from_u128(1), PokerDeck::Shortdeck);
         let seeds = BTreeMap::new();
         let deck = hand.final_card_ids(&seeds);
-        assert_eq!(deck.iter().copied().collect::<std::collections::BTreeSet<_>>(),
-                   (16..52).collect());
+        assert_eq!(
+            deck.iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>(),
+            (16..52).collect()
+        );
         let mut rng = ChaCha20Rng::from_seed([6; 32]);
-        let mut bundle = hand.bundle(&seeds, &[0, 1], &[0, 1], &[0, 4], &mut rng)
+        let mut bundle = hand
+            .bundle(&seeds, &[0, 1], &[0, 1], &[0, 4], &mut rng)
             .unwrap();
         let verified = verify(&bundle).unwrap();
         assert_eq!(verified.cards[&0], deck[0]);

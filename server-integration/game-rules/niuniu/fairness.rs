@@ -51,7 +51,14 @@ pub fn deal(pending: &crate::zjh::fairness::Pending) -> Result<(Secret, Vec<Card
         return Err("entropy_not_ready");
     }
     let stored = &pending.stored;
-    let locked = pf2::LockedDeck::new(&stored.master, stored.hand_id);
+    let rebuilt;
+    let locked = match pending.locked_deck(pf2::SCHEME) {
+        Some(locked) => locked,
+        None => {
+            rebuilt = pf2::LockedDeck::new(&stored.master, stored.hand_id);
+            &rebuilt
+        }
+    };
     if hex::encode(locked.commit()) != stored.commitment {
         return Err("commit_mismatch");
     }

@@ -192,9 +192,7 @@ pub fn draw_audited(
     let claim = verify_roster(roster, expected_public_key)?;
     let client_seed = match (claim.beacon_round, beacon) {
         (None, None) => roster_client_seed(&claim.player_seeds)?,
-        (Some(round), Some(beacon)) if round == beacon.round => {
-            beacon_client_seed(roster, beacon)?
-        }
+        (Some(round), Some(beacon)) if round == beacon.round => beacon_client_seed(roster, beacon)?,
         _ => return Err("Sic Bo roster and beacon differ".into()),
     };
     if reveal.commitment.game != "sicbo-room"
@@ -409,7 +407,13 @@ pub fn verify_with_key(value: &Value, pinned_key: Option<&str>) -> Result<Value,
     let mut verified_bettor = None;
     let dice = if let Some(audit) = &proof.audit {
         let key = pinned_key.unwrap_or(&audit.roster.public_key);
-        let dice = draw_audited(&proof.reveal, &audit.roster, audit.beacon.as_ref(), key, seeds)?;
+        let dice = draw_audited(
+            &proof.reveal,
+            &audit.roster,
+            audit.beacon.as_ref(),
+            key,
+            seeds,
+        )?;
         let terminal: Terminal = audit.terminal.verify(key)?;
         let drawn_at_ms = match &audit.beacon {
             Some(pulse) => beacon::round_time_ms(pulse.round),

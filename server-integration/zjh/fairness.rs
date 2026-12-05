@@ -5,6 +5,7 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 const WINDOW_MS: i64 = 1500;
@@ -67,6 +68,10 @@ pub struct Pending {
     pub phase: Phase,
     pub deadline_ms: i64,
     pub card_deal: Option<crate::card_proofs::Deal>,
+    /// The deck built at lock time, so the deal reuses it instead of rebuilding
+    /// it from the seed. Never checkpointed: `None` after a restore.
+    #[serde(skip)]
+    deck: Option<Arc<pf2::LockedDeck>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,6 +109,7 @@ impl Pending {
             phase: Phase::Commit,
             deadline_ms: crate::room_clock::now_ms() + WINDOW_MS,
             card_deal: None,
+            deck: Some(Arc::new(deck)),
         })
     }
     /// Shared exchange for native decks; uses the same identity/deadline/hash
@@ -128,6 +134,7 @@ impl Pending {
             phase: Phase::Commit,
             deadline_ms: crate::room_clock::now_ms() + WINDOW_MS,
             card_deal: Some(deal),
+            deck: None,
         }
     }
     pub fn for_niuniu(
@@ -154,7 +161,17 @@ impl Pending {
             phase: Phase::Commit,
             deadline_ms: crate::room_clock::now_ms() + WINDOW_MS,
             card_deal: None,
+            deck: Some(Arc::new(deck)),
         }
+    }
+    /// The deck built at lock time, when it belongs to `scheme` and still
+    /// matches the stored commitment. `None` (after a restore, or on any
+    /// mismatch) means the caller rebuilds it from the seed as before; the
+    /// deck is deterministic in the seed, so both give the same cards.
+    pub fn locked_deck(&self, scheme: &str) -> Option<&pf2::LockedDeck> {
+        self.deck.as_deref().filter(|deck| {
+            self.stored.scheme == scheme && hex::encode(deck.commit()) == self.stored.commitment
+        })
     }
     pub fn finish_cards(&self) -> Option<crate::card_proofs::Deal> {
         if self.phase != Phase::Ready {
