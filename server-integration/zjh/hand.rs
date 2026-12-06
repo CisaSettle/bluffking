@@ -1098,6 +1098,14 @@ impl Hand {
         (awards, pot_winners, returned)
     }
 
+    pub(super) fn own_or_compared(
+        &self,
+        viewer: Option<usize>,
+        target: usize,
+    ) -> bool {
+        viewer.is_some_and(|seat| seat == target || self.reveals.contains(&(seat, target)))
+    }
+
     pub fn can_show_cards(&self, seat: usize) -> bool {
         self.outcome
             .as_ref()
@@ -1126,10 +1134,9 @@ impl Hand {
     pub fn visible_cards(&self, viewer: Option<usize>, target: usize) -> Option<[Card; 3]> {
         let p = self.participant(target)?;
         let unblind = p.looked || p.folded || self.finished();
-        let own = viewer == Some(target) && unblind;
-        let compared = unblind && viewer.is_some_and(|v| self.reveals.contains(&(v, target)));
+        let private = unblind && self.own_or_compared(viewer, target);
         let shown = self.showdown_seats.contains(&target);
-        (own || compared || shown).then_some(p.cards)
+        (private || shown).then_some(p.cards)
     }
 
     /// Every card dealt to `target` (five in 五选三) under the same rule as
