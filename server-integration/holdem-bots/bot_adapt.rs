@@ -523,6 +523,10 @@ pub fn import(owner: Option<Uuid>, saved: &[Saved], idle: Duration) -> bool {
             if game == Game::Holdem && (27..=29).contains(&read.line) {
                 return None;
             }
+            // Opening shoves and reshoves used to share one Hold'em outcome.
+            if matches!(game, Game::Holdem | Game::HoldemSquid) && read.line == 5 {
+                return None;
+            }
             let stored = read.pressure * fade;
             (stored.is_finite() && stored.abs() >= FADED).then_some((
                 Key {

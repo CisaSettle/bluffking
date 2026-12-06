@@ -10,7 +10,7 @@
 //! | 2 | preflop first-in raise to ≤ 15 bb |
 //! | 3 | preflop first-in raise above 15 bb, not all-in |
 //! | 4 | preflop re-raise (3-bet or later), not all-in |
-//! | 5 | preflop all-in |
+//! | 96–98 | preflop shove facing zero, one, or at least two full raises |
 //! | 6–8 | flop opening bet: ≤ half pot, ≤ pot, overbet or all-in |
 //! | 9–11 | turn, same sizes |
 //! | 12–14 | river, same sizes |
@@ -54,7 +54,8 @@ const PREFLOP_OPEN_6BB: u8 = 1;
 const PREFLOP_OPEN_15BB: u8 = 2;
 const PREFLOP_OPEN_LARGE: u8 = 3;
 const PREFLOP_RERAISE: u8 = 4;
-const PREFLOP_ALL_IN: u8 = 5;
+// Cell 5 pooled all three lines. Fresh cells learn only matching outcomes.
+const PREFLOP_SHOVE_BASE: u8 = 96;
 const POSTFLOP_BASE: u8 = 6;
 const POSTFLOP_RAISE_BASE: u8 = 15;
 const OPEN_BASE: u8 = 24;
@@ -123,7 +124,12 @@ fn line(
             let bb = u64::from(big_blind.max(1));
             let to = u64::from(fact.committed_to.0);
             return Some(if all_in {
-                PREFLOP_ALL_IN
+                let depth = facts[..index]
+                    .iter()
+                    .filter(|f| f.full_raise)
+                    .take(2)
+                    .count();
+                PREFLOP_SHOVE_BASE + depth as u8
             } else if fact.full_raise
                 && facts[..index]
                     .iter()
@@ -980,6 +986,103 @@ mod tests {
         assert!(read(user, false) > 0.0);
         assert_eq!(read(user, true), 0.0);
         assert_eq!(read(stranger, false), 0.0);
+    }
+
+    #[test]
+    fn preflop_shove_results_follow_the_players_raise_depth() {
+        use engine::Chips;
+        let user = Uuid::new_v4();
+        let other_user = Uuid::new_v4();
+        let bettor = PlayerId(1);
+        let opener = PlayerId(3);
+        let blind = PlayerId(2);
+        let raise = StreetActionFact {
+            player_id: opener,
+            action: PlayerAction::Raise {
+                amount: Chips(6600),
+            },
+            amount: Chips(6600),
+            committed_to: Chips(6600),
+            stack_before: Chips(225000),
+            stack_after: Chips(218400),
+            to_call_before: Chips(3000),
+            pot_before: Chips(4500),
+            increased_bet: true,
+            full_raise: true,
+        };
+        let shove = StreetActionFact {
+            player_id: bettor,
+            action: PlayerAction::AllIn,
+            amount: Chips(379500),
+            committed_to: Chips(381000),
+            stack_before: Chips(379500),
+            stack_after: Chips::ZERO,
+            to_call_before: Chips(5100),
+            pot_before: Chips(11100),
+            increased_bet: true,
+            full_raise: true,
+        };
+        let fold = StreetActionFact {
+            player_id: opener,
+            action: PlayerAction::Fold,
+            amount: Chips::ZERO,
+            committed_to: Chips(6600),
+            stack_before: Chips(218400),
+            stack_after: Chips(218400),
+            to_call_before: Chips(374400),
+            pot_before: Chips(390600),
+            increased_bet: false,
+            full_raise: false,
+        };
+        let blind_fold = StreetActionFact {
+            player_id: blind,
+            committed_to: Chips(3000),
+            stack_before: Chips(291000),
+            stack_after: Chips(291000),
+            to_call_before: Chips(378000),
+            ..fold.clone()
+        };
+        let streets = [(
+            Street::Preflop,
+            vec![raise.clone(), shove.clone(), blind_fold, fold],
+        )];
+        for _ in 0..12 {
+            observe_hand(
+                true,
+                3000,
+                &streets,
+                &[bettor, blind, opener],
+                |p| (p != bettor).then_some(true),
+                [HumanResult {
+                    player: bettor,
+                    user,
+                    start: 381000,
+                    end: 390600,
+                    awarded: 390600,
+                    luck: 0.0,
+                    token: 120000.0,
+                    bluff: false,
+                }],
+                [],
+            );
+        }
+        let read = |facts: &[StreetActionFact], owner| {
+            facing_pressure(
+                |line, id| player_pressure(BotPersona::Shark, true, true, line, id),
+                Street::Preflop,
+                facts,
+                3000,
+                218400,
+                false,
+                |_| Some((Some(owner), true)),
+            )
+        };
+        let reraised = [raise.clone(), shove.clone()];
+        let pressure = read(&reraised, user);
+        assert!(range_width(0.12, pressure) > 0.12);
+        assert_eq!(read(&reraised, other_user), 0.0);
+        assert_eq!(read(std::slice::from_ref(&shove), user), 0.0);
+        assert_eq!(read(&[raise.clone(), raise, shove], user), 0.0);
     }
 
     #[test]

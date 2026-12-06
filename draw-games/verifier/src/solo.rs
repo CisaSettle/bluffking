@@ -38,7 +38,10 @@ pub(crate) fn verify(proof: &Value) -> Result<Value, String> {
                 .map_err(|error| error.to_string())?;
             roulette::settle(&wagers, &mut entropy)?
         }
-        "slots" => slots::settle(&mut entropy),
+        "slots" => slots::settle(
+            claimed["bet"].as_i64().ok_or("Missing slots stake")?,
+            &mut entropy,
+        )?,
         "fruit" => {
             let bet = serde_json::from_value(claimed["play"].clone())
                 .map_err(|error| error.to_string())?;
@@ -70,6 +73,9 @@ pub(crate) fn verify(proof: &Value) -> Result<Value, String> {
 pub(crate) fn match_terms(proof: &Value, terms: &Value) -> Result<(), String> {
     let wager = match proof["kind"].as_str() {
         Some("roulette") => Some("wagers"),
+        // Receipts saved when every spin cost one bean omitted the stake.
+        Some("slots") if terms.get("bet").is_none() && proof["result"]["bet"] == 1 => None,
+        Some("slots") => Some("bet"),
         Some("fruit") => Some("play"),
         Some("claw") => Some("aim"),
         Some("2048" | "call-fold") => Some("cost"),
@@ -143,6 +149,11 @@ mod tests {
             "slots",
             json!({}),
             json!({"bet":1,"payout":0,"reels":[1,0,2],"jackpot_bonus":0}),
+        );
+        validate(
+            "slots",
+            json!({"bet":1000}),
+            json!({"bet":1000,"payout":0,"reels":[1,0,2],"jackpot_bonus":0}),
         );
         let guess = json!({"kind":"guess","side":"big","amount":5});
         validate(
