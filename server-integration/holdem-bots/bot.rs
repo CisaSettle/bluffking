@@ -8,6 +8,9 @@
 //! - Per-bot RNG: caller injects `StdRng` seeded from `(deck_seed ^ pid_mix)` (§6).
 //! - Persona profiles follow ADR-031/047, with preflop calibration amended by ADR-103.
 
+/// Optional post-hand shows by bots, in addition to reveals required by the game.
+pub(crate) const AUTO_SHOW_CARDS: bool = false;
+
 pub mod adapt;
 mod all_in;
 pub mod commitment;
