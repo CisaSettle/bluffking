@@ -16,8 +16,6 @@ pub const MAX_MULTIPLIER: i64 = 99;
 pub const MAX_ALL_IN_GROUPS: usize = 10;
 /// Most basic stakes one ALL-IN buys; a larger balance buys this many.
 pub const MAX_ALL_IN_STAKES: i64 = MAX_ALL_IN_GROUPS as i64 * MAX_MULTIPLIER;
-pub const MAX_TICKETS_PER_PURCHASE: usize = 100;
-pub const MAX_TICKETS_PER_PERIOD: i64 = 100;
 pub const MAX_STAKES_PER_PERIOD: i64 = 1_000;
 
 pub const SSQ_RED_MAX: u8 = 33;
@@ -668,6 +666,14 @@ pub enum Game {
 }
 
 impl Game {
+    /// Ticket limit per player for both a purchase and a draw.
+    pub fn ticket_limit(self) -> usize {
+        match self {
+            Game::Happy8 => 1_000,
+            _ => 100,
+        }
+    }
+
     pub const ALL: [Game; 8] = [
         Game::Ssq,
         Game::Dlt,
@@ -903,7 +909,7 @@ impl PurchaseReceipt {
             || receipt.accepted_at_ms < receipt.plan.sales_opens_at_ms()?
             || receipt.accepted_at_ms >= receipt.plan.closes_at_ms
             || receipt.tickets.is_empty()
-            || receipt.tickets.len() > MAX_TICKETS_PER_PURCHASE
+            || receipt.tickets.len() > game.ticket_limit()
         {
             return Err("invalid lottery purchase receipt".into());
         }
