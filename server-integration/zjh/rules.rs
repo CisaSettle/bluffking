@@ -97,7 +97,9 @@ impl Wild {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Category {
     HighCard,
@@ -108,7 +110,7 @@ pub enum Category {
     Leopard,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct HandValue {
     pub category: Category,
     /// Tie-break keys, most significant first.
@@ -151,24 +153,32 @@ pub fn evaluate_with(cards: &[Card; 3], wild: Wild) -> HandValue {
     if !wild.any() {
         return evaluate(cards);
     }
-    let natural: Vec<Card> = cards.iter().copied().filter(|c| !wild.is_wild(*c)).collect();
+    let mut natural = cards.iter().copied().filter(|c| !wild.is_wild(*c));
     let leopard = |rank| HandValue {
         category: Category::Leopard,
         keys: [rank, 0, 0],
         is_235: false,
         wild: true,
     };
-    match natural.as_slice() {
-        [_, _, _] => evaluate(cards),
-        [a, b] => full_deck()
-            .into_iter()
-            .filter(|c| c != a && c != b)
-            .map(|c| evaluate(&[*a, *b, c]))
-            .max_by(HandValue::base_cmp)
-            .map(|v| HandValue { wild: true, ..v })
-            .expect("deck has spare cards"),
-        // Two 赖子 always complete the natural card's 豹子; three make 豹子 A.
-        [a] => leopard(a.rank),
+    match (natural.next(), natural.next(), natural.next()) {
+        (_, _, Some(_)) => evaluate(cards),
+        (Some(a), Some(b), _) if a.rank == b.rank => leopard(a.rank),
+        (Some(a), Some(b), _) => {
+            // For each rank prefer a flush when possible. Otherwise all legal
+            // suits give the same value, including the off-suit 2-3-5 flag.
+            let best = (2..=14)
+                .map(|rank| {
+                    let mut card = Card::new(rank, a.suit);
+                    if card == a || card == b {
+                        card.suit = (card.suit + 1) % 4;
+                    }
+                    evaluate(&[a, b, card])
+                })
+                .max_by(HandValue::base_cmp)
+                .expect("thirteen ranks");
+            HandValue { wild: true, ..best }
+        }
+        (Some(a), _, _) => leopard(a.rank),
         _ => leopard(14),
     }
 }

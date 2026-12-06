@@ -538,8 +538,7 @@ fn simulate_showdown(
 ) -> Option<(f64, f64)> {
     let known = ctx
         .board
-        .all_cards()
-        .into_iter()
+        .iter()
         .fold(mask(ctx.hole), |m, c| m | card_bit(c));
     let deck: Vec<Card> = Rank::ALL
         .iter()

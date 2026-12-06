@@ -57,7 +57,7 @@ pub(super) fn split_board_decision(
     let rank = rank_board_only(ctx.board)?;
     let locked = if matches!(rank, HandRank::Straight(9)) {
         let mut suits = [0; 4];
-        for card in ctx.board.all_cards() {
+        for card in ctx.board.iter() {
             suits[card.suit as usize] += 1;
         }
         suits.into_iter().all(|count| count <= 2)

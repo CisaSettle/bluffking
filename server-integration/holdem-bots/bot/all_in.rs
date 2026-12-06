@@ -259,10 +259,7 @@ fn postflop_folder(
                 .then_some(ctx.board.river)
                 .flatten(),
         };
-        let public = street_board
-            .all_cards()
-            .into_iter()
-            .fold(0, |m, c| m | card_bit(c));
+        let public = street_board.iter().fold(0, |m, c| m | card_bit(c));
         let (holes, mut weights): (Vec<_>, Vec<_>) = range
             .into_iter()
             .filter(|(h, _)| mask(*h) & public == 0)
@@ -991,8 +988,7 @@ pub(super) fn defend(
         .collect();
     let known = ctx
         .board
-        .all_cards()
-        .into_iter()
+        .iter()
         .fold(mask(ctx.hole), |m, c| m | card_bit(c));
     let deck: Vec<_> = Rank::ALL
         .iter()

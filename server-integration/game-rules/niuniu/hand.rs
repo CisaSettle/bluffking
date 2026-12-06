@@ -10,7 +10,7 @@ pub struct HandConfig {
     pub rules: Rules,
 }
 pub fn min_stack(c: &HandConfig) -> u64 {
-    c.rules.min_bet * c.rules.multipliers.max()
+    c.rules.min_bet.saturating_mul(c.rules.multipliers.max())
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -77,7 +77,7 @@ pub struct Player {
     pub buy: Option<bool>,
 }
 impl Player {
-    fn value(&self) -> rules::Value {
+    pub(super) fn value(&self) -> rules::Value {
         *self.value.get_or_init(|| rules::evaluate(&self.cards))
     }
 }
@@ -213,22 +213,18 @@ impl Hand {
             self.phase = Phase::Offer;
             return;
         }
-        let hand = self;
-        // A seat that cannot fund the bank has only one legal bid: it passes
-        // at once instead of waiting on a tap or the phase clock.
-        let short: Vec<usize> = hand
-            .players
-            .iter()
-            .map(|p| p.seat)
-            .filter(|s| hand.max_bid(*s) == 0)
-            .collect();
-        for p in hand.players.iter_mut().filter(|p| short.contains(&p.seat)) {
-            p.bid = Some(0);
+        // To bid once the banker must cover every opponent, and every
+        // opponent must cover one wager. The banker also covers one wager.
+        let unit = min_stack(&self.cfg);
+        let bank_min = unit.saturating_mul((self.players.len() - 1) as u64);
+        let funded = self.players.iter().all(|p| p.stack >= unit);
+        for p in &mut self.players {
+            if !funded || p.stack < bank_min {
+                p.bid = Some(0);
+            }
         }
-        // Admission guarantees one seat that can bank; without one the bid
-        // phase is already decided (no seat can take the bank either way).
-        if !hand.players.iter().any(|p| hand.needs_action(p.seat)) {
-            hand.resolve_bids();
+        if self.players.iter().all(|p| p.bid.is_some()) {
+            self.resolve_bids();
         }
     }
     /// Engine-blind: every seat's cards are opened.
@@ -272,14 +268,12 @@ impl Hand {
             return 0;
         };
         let r = self.cfg.rules;
-        let unit = r.min_bet.saturating_mul(r.multipliers.max());
+        let unit = min_stack(&self.cfg);
         let opponents = (self.players.len() - 1) as u64;
+        let smallest = self.players.iter().map(|p| p.stack).min().unwrap_or(0);
         let cover = |k: u64| {
             me.stack >= unit.saturating_mul(opponents).saturating_mul(k)
-                && self
-                    .players
-                    .iter()
-                    .all(|p| p.seat == seat || p.stack >= unit.saturating_mul(k))
+                && smallest >= unit.saturating_mul(k)
         };
         (1..=r.bid_cap())
             .take_while(|k| cover(*k))
@@ -363,15 +357,24 @@ impl Hand {
                 })
                 .and_then(|entry| entry["value"].as_u64())
             {
-                let indices: Vec<usize> = (0..5).filter(|i| mask & (1 << i) != 0).collect();
-                value.triple = indices.try_into().ok();
+                let mut indices = (0..5).filter(|i| mask & (1 << i) != 0);
+                value.triple = match (
+                    indices.next(),
+                    indices.next(),
+                    indices.next(),
+                    indices.next(),
+                ) {
+                    (Some(a), Some(b), Some(c), None) => Some([a, b, c]),
+                    _ => None,
+                };
             }
         }
         Some(value)
     }
     fn validate_group(&self, seat: usize, mask: u64) -> Result<(), &'static str> {
-        let cards = &self.participant(seat).ok_or("not_in_hand")?.cards;
-        let value = rules::evaluate(cards);
+        let player = self.participant(seat).ok_or("not_in_hand")?;
+        let cards = &player.cards;
+        let value = player.value();
         if mask == 32 {
             return if value.bull > 10 {
                 Ok(())
@@ -565,18 +568,18 @@ impl Hand {
         }
         Ok(())
     }
-    pub fn visible_cards(&self, viewer: Option<usize>, seat: usize) -> Option<Vec<Card>> {
+    pub fn visible_cards(&self, viewer: Option<usize>, seat: usize) -> Option<&[Card]> {
         let p = self.participant(seat)?;
         if !matches!(self.phase, Phase::Reveal | Phase::Complete) {
             return None;
         }
         if self.finished() {
-            return Some(p.cards.to_vec());
+            return Some(&p.cards);
         }
         if viewer != Some(seat) {
             return None;
         }
-        Some(p.cards.to_vec())
+        Some(&p.cards)
     }
     fn settle(&mut self) -> Result<(), &'static str> {
         let banker = self.banker.ok_or("missing_banker")?;

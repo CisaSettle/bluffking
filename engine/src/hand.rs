@@ -81,6 +81,16 @@ impl BoardCards {
         flop + turn + river
     }
 
+    /// Revealed community cards in deal order.
+    pub fn iter(&self) -> impl Iterator<Item = Card> + '_ {
+        self.flop
+            .iter()
+            .flatten()
+            .chain(&self.turn)
+            .chain(&self.river)
+            .copied()
+    }
+
     /// All revealed community cards as a `Vec`.
     pub fn all_cards(&self) -> Vec<Card> {
         let mut v = Vec::with_capacity(5);

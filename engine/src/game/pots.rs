@@ -1045,33 +1045,26 @@ impl GameHand {
                 live: !seat.folded,
             })
             .collect();
-        let eligible: Vec<PlayerId> = contributions
-            .iter()
-            .filter(|p| p.live)
-            .map(|p| p.id)
-            .collect();
-        if eligible.is_empty() {
+        if !contributions.iter().any(|p| p.live) {
             return Vec::new();
         }
-        let mut pots: Vec<SidePot> = Vec::new();
+        let mut canonical: Vec<SidePot> = Vec::new();
         if let Some((_, amount)) = self.posted_big_blind_ante {
             // A table ante is shared dead money, even when another contender
             // is all-in for less than one big blind. Never refund it to its payer.
-            pots.push(SidePot {
+            canonical.push(SidePot {
                 cap: Chips::ZERO,
                 amount,
-                eligible,
+                eligible: contributions
+                    .iter()
+                    .filter(|p| p.live)
+                    .map(|p| p.id)
+                    .collect(),
                 refund_to: Vec::new(),
             });
         }
-        pots.extend(
-            pot_layers(&contributions, PotPolicy::RefundUnmatched)
-                .into_iter()
-                .map(SidePot::from),
-        );
-
-        let mut canonical: Vec<SidePot> = Vec::new();
-        for pot in pots {
+        for layer in pot_layers(&contributions, PotPolicy::RefundUnmatched) {
+            let pot = SidePot::from(layer);
             if let Some(existing) = canonical.last_mut().filter(|existing| {
                 existing.eligible == pot.eligible && existing.refund_to == pot.refund_to
             }) {

@@ -755,9 +755,28 @@ impl GameHand {
             .collect()
     }
 
+    /// Public board as dealt up to the current street.
+    pub fn board(&self) -> &BoardCards {
+        &self.board
+    }
+
+    /// The player whose betting decision is pending, if any.
+    pub fn current_actor(&self) -> Option<PlayerId> {
+        self.betting_round.as_ref().and_then(|r| r.current_player())
+    }
+
+    /// The button seat, using the same wrapped index as blind placement.
+    pub fn dealer_seat(&self) -> u8 {
+        if self.seats.is_empty() {
+            0
+        } else {
+            self.seats[self.dealer_idx % self.seats.len()].seat
+        }
+    }
+
     /// Build a (unredacted) game snapshot.
     pub fn snapshot(&self) -> GameSnapshot {
-        let current_actor = self.betting_round.as_ref().and_then(|r| r.current_player());
+        let current_actor = self.current_actor();
         // Only expose min_raise_to when the current actor may actually raise;
         // after a non-reopening all-in the next actor can only call/fold (TDA
         // Rule 6) and a non-None min_raise_to would imply an illegal raise
@@ -808,15 +827,6 @@ impl GameHand {
             })
             .collect();
 
-        // Wrap the dealer index (`% n`) to match `blind_positions`/`start()`,
-        // so an out-of-range `dealer_idx` reports the wrapped seat rather than
-        // the seat-0 fallback (defensive, audit 2026-06-03).
-        let dealer_seat = if self.seats.is_empty() {
-            0
-        } else {
-            self.seats[self.dealer_idx % self.seats.len()].seat
-        };
-
         GameSnapshot {
             street: self.current_street(),
             board: self.board.clone(),
@@ -826,7 +836,7 @@ impl GameHand {
             min_raise_to,
             current_bet,
             players,
-            dealer_seat,
+            dealer_seat: self.dealer_seat(),
         }
     }
 

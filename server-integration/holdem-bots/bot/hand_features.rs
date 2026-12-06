@@ -171,17 +171,10 @@ pub(super) fn board_supplies_made_hand(
     }
 }
 
-/// The community cards in [`BoardCards::all_cards`] order, without
-/// allocating.
-pub(super) fn board_cards(board: &BoardCards) -> impl Iterator<Item = engine::Card> + '_ {
-    let flop = board.flop.iter().flatten();
-    flop.chain(&board.turn).chain(&board.river).copied()
-}
-
 /// Cards of each rank (by [`rank_index`]) among the community cards.
 pub(super) fn board_rank_counts(board: &BoardCards) -> [u8; 13] {
     let mut rank_counts = [0u8; 13];
-    for card in board_cards(board) {
+    for card in board.iter() {
         rank_counts[rank_index(card.rank) as usize] += 1;
     }
     rank_counts
@@ -197,49 +190,26 @@ pub(super) fn best_two_paired_ranks(rank_counts: &[u8; 13]) -> Option<[usize; 2]
     Some([paired.next()?, paired.next()?])
 }
 
-/// Evaluate the five-card board as a standalone poker hand. `rank_hand` is
-/// card-position agnostic (best five from all supplied cards), so splitting
-/// the board into two pseudo hole cards plus a three-card pseudo flop gives
-/// the exact board-only rank without introducing a second evaluator.
+/// Rank the community cards once the river board is complete.
 pub(super) fn rank_board_only(board: &BoardCards) -> Option<HandRank> {
-    let cards = board.all_cards();
-    if cards.len() != 5 {
-        return None;
-    }
-    let pseudo_hole = HoleCards::new(cards[0], cards[1]);
-    let pseudo_board = BoardCards {
-        flop: Some([cards[2], cards[3], cards[4]]),
-        turn: None,
-        river: None,
-    };
-    Some(engine::rank_hand(&pseudo_hole, &pseudo_board))
+    (board.count() == 5).then(|| engine::eval::rank_board(board))
 }
 
 /// Whether an exact five-card board hand is impossible for either private card
 /// to improve. These boards are forced chops, so folding would be a poker-rules
 /// error and raising would manufacture value that every remaining player owns.
 pub(super) fn board_made_hand_is_unbeatable(rank: HandRank, board: &BoardCards) -> bool {
-    let cards = board.all_cards();
-    if cards.len() != 5 || rank_board_only(board) != Some(rank) {
+    if !matches!(rank, HandRank::StraightFlush(9) | HandRank::FourOfAKind(_))
+        || rank_board_only(board) != Some(rank)
+    {
         return false;
     }
 
     match rank {
-        HandRank::StraightFlush(_) => {
-            // A lower board straight flush can still be improved by a higher
-            // suited private card. Only ten-to-ace (a royal flush) is locked.
-            let suit = cards[0].suit;
-            cards.iter().all(|card| card.suit == suit)
-                && [Rank::Ten, Rank::Jack, Rank::Queen, Rank::King, Rank::Ace]
-                    .iter()
-                    .all(|rank| cards.iter().any(|card| card.rank == *rank))
-        }
+        // The evaluator encodes an ace-high straight flush as StraightFlush(9).
+        HandRank::StraightFlush(9) => true,
         HandRank::FourOfAKind(_) => {
-            let mut rank_counts = [0u8; 13];
-            for card in &cards {
-                rank_counts[rank_index(card.rank) as usize] += 1;
-            }
-
+            let rank_counts = board_rank_counts(board);
             let Some(quad_idx) = rank_counts.iter().position(|&count| count == 4) else {
                 return false;
             };

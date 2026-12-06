@@ -189,6 +189,9 @@ pub struct Participant {
     /// 五选三: the `dealt` slots of `cards` once fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep: Option<[u8; 3]>,
+    /// The deal and wild rule are fixed. Rebuild once on first use after restore.
+    #[serde(skip)]
+    suggested_keep: std::sync::OnceLock<[u8; 3]>,
     pub value: HandValue,
     pub looked: bool,
     pub folded: bool,
@@ -212,8 +215,10 @@ impl Participant {
         let slots = [slots.next()?, slots.next()?];
         Some((slots, slots.map(|s| self.dealt[usize::from(s)])))
     }
-    fn best_keep(&self, wild: rules::Wild) -> ([u8; 3], HandValue) {
-        rules::best_three(&self.dealt, wild)
+    fn best_keep(&self, wild: rules::Wild) -> [u8; 3] {
+        *self
+            .suggested_keep
+            .get_or_init(|| rules::best_three(&self.dealt, wild).0)
     }
 }
 
@@ -410,29 +415,32 @@ impl Hand {
             .enumerate()
             .map(|(i, &(seat, stack))| {
                 let dealt = &deck[i * size..(i + 1) * size];
-                let mut p = Participant {
+                let (keep, value) = if cfg.five_pick {
+                    rules::best_three(dealt, cfg.wild())
+                } else {
+                    (
+                        [0, 1, 2],
+                        rules::evaluate_with(&[dealt[0], dealt[1], dealt[2]], cfg.wild()),
+                    )
+                };
+                Participant {
                     seat,
                     stack_start: stack,
-                    cards: [dealt[0], dealt[1], dealt[2]],
+                    cards: keep.map(|s| dealt[usize::from(s)]),
                     dealt: if cfg.five_pick {
                         dealt.to_vec()
                     } else {
                         Vec::new()
                     },
                     keep: None,
-                    value: rules::evaluate_with(&[dealt[0], dealt[1], dealt[2]], cfg.wild()),
+                    suggested_keep: keep.into(),
+                    value,
                     looked: false,
                     folded: false,
                     lost_compare: false,
                     contributed: cfg.ante,
                     last_acted_round: 0,
-                };
-                if cfg.five_pick {
-                    let (keep, value) = p.best_keep(cfg.wild());
-                    p.cards = keep.map(|s| p.dealt[usize::from(s)]);
-                    p.value = value;
                 }
-                p
             })
             .collect();
         let log = players
@@ -744,8 +752,9 @@ impl Hand {
         if self.players[idx].picked() {
             return;
         }
-        let (keep, _) = self.players[idx].best_keep(self.cfg.wild());
-        self.set_keep(idx, keep);
+        let keep = self.players[idx].best_keep(self.cfg.wild());
+        // Until a manual pick, cards and value already hold this suggestion.
+        self.players[idx].keep = Some(keep);
         self.log_discards(idx);
     }
 
@@ -1131,23 +1140,26 @@ impl Hand {
     /// The compare loser sees a blind winner's cards only under that same
     /// condition: otherwise a second account (or a colluder) that lost on
     /// purpose could tell the winner its cards while it keeps the blind price.
-    pub fn visible_cards(&self, viewer: Option<usize>, target: usize) -> Option<[Card; 3]> {
+    fn visible_participant(&self, viewer: Option<usize>, target: usize) -> Option<&Participant> {
         let p = self.participant(target)?;
         let unblind = p.looked || p.folded || self.finished();
         let private = unblind && self.own_or_compared(viewer, target);
         let shown = self.showdown_seats.contains(&target);
-        (private || shown).then_some(p.cards)
+        (private || shown).then_some(p)
+    }
+
+    pub fn visible_cards(&self, viewer: Option<usize>, target: usize) -> Option<[Card; 3]> {
+        self.visible_participant(viewer, target).map(|p| p.cards)
     }
 
     /// Every card dealt to `target` (five in 五选三) under the same rule as
     /// [`Self::visible_cards`].
-    pub fn visible_dealt(&self, viewer: Option<usize>, target: usize) -> Option<Vec<Card>> {
-        let cards = self.visible_cards(viewer, target)?;
-        let p = self.participant(target)?;
+    pub fn visible_dealt(&self, viewer: Option<usize>, target: usize) -> Option<&[Card]> {
+        let p = self.visible_participant(viewer, target)?;
         Some(if p.dealt.is_empty() {
-            cards.to_vec()
+            &p.cards
         } else {
-            p.dealt.clone()
+            &p.dealt
         })
     }
 
@@ -1164,7 +1176,7 @@ impl Hand {
         let p = self.participant(target).filter(|p| !p.dealt.is_empty())?;
         Some(match p.keep {
             Some(keep) => (keep, true),
-            None => (p.best_keep(self.cfg.wild()).0, false),
+            None => (p.best_keep(self.cfg.wild()), false),
         })
     }
 }

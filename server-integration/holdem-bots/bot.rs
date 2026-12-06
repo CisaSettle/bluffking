@@ -1274,7 +1274,7 @@ fn holding_has_value(hole: HoleCards, board: &BoardCards, made: MadeHand) -> boo
 /// Four or more board cards of one suit (one-card flushes are live).
 fn board_has_four_flush(board: &BoardCards) -> bool {
     let mut suit_counts = [0u8; 4];
-    for c in board_cards(board) {
+    for c in board.iter() {
         suit_counts[c.suit as usize] += 1;
     }
     suit_counts.iter().any(|&n| n >= 4)

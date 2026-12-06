@@ -23,47 +23,56 @@ impl Value {
     }
 }
 pub fn evaluate(cards: &[Card; 5]) -> Value {
-    let mut value = evaluate_ordinary(cards);
-    value.bull = if cards.iter().all(|c| c.rank < 5)
-        && cards.iter().map(|c| c.rank as u16).sum::<u16>() <= 10
+    let special = if cards.iter().all(|c| c.rank < 5)
+        && cards.iter().map(|c| u16::from(c.rank)).sum::<u16>() <= 10
     {
         13
     } else if cards.iter().all(|c| c.rank >= 11) {
         12
-    } else if cards
-        .iter()
-        .any(|c| cards.iter().filter(|d| d.rank == c.rank).count() == 4)
-    {
-        11
     } else {
-        value.bull
+        // Four equal ranks must occupy at least one of these disjoint pairs.
+        let rank = if cards[0].rank == cards[1].rank {
+            cards[0].rank
+        } else if cards[2].rank == cards[3].rank {
+            cards[2].rank
+        } else {
+            return evaluate_ordinary(cards);
+        };
+        let group = cards.iter().copied().filter(|c| c.rank == rank);
+        if group.clone().count() == 4 {
+            return Value {
+                bull: 11,
+                triple: None,
+                highest: group
+                    .max_by_key(|c| card_key(*c))
+                    .expect("four matching cards"),
+            };
+        }
+        return evaluate_ordinary(cards);
     };
-    if value.bull > 10 {
-        value.triple = None;
-    }
-    // For bombs compare the four-of-a-kind rank, not an unrelated kicker.
-    if value.bull == 11 {
-        value.highest = *cards
+    Value {
+        bull: special,
+        triple: None,
+        highest: *cards
             .iter()
-            .filter(|c| cards.iter().filter(|d| d.rank == c.rank).count() == 4)
             .max_by_key(|c| card_key(**c))
-            .unwrap();
+            .expect("five cards"),
     }
-    value
 }
 pub fn evaluate_ordinary(cards: &[Card; 5]) -> Value {
+    let points = cards.map(points);
     let mut triple = None;
     'outer: for a in 0..3 {
         for b in a + 1..4 {
             for c in b + 1..5 {
-                if (points(cards[a]) + points(cards[b]) + points(cards[c])).is_multiple_of(10) {
+                if (points[a] + points[b] + points[c]).is_multiple_of(10) {
                     triple = Some([a, b, c]);
                     break 'outer;
                 }
             }
         }
     }
-    let rem = cards.iter().map(|c| points(*c)).sum::<u8>() % 10;
+    let rem = points.iter().sum::<u8>() % 10;
     Value {
         bull: if triple.is_none() {
             0

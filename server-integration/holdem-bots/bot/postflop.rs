@@ -354,7 +354,7 @@ pub struct ReachProfile {
 fn river_bluff_priority(hole: HoleCards, board: &BoardCards) -> f64 {
     let mut counts = [0u8; 4];
     let mut present = [[false; 13]; 4];
-    for c in board_cards(board) {
+    for c in board.iter() {
         counts[c.suit as usize] += 1;
         present[c.suit as usize][rank_index(c.rank) as usize] = true;
     }

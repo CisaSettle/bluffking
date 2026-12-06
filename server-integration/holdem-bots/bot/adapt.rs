@@ -347,31 +347,32 @@ pub struct BotResult {
 /// other holdings beat it. Value bets that run into a better hand are not.
 /// Call it only with cards the showdown made public.
 pub fn tabled_bluff(hole: engine::HoleCards, board: &engine::BoardCards) -> bool {
-    let cards = board.all_cards();
-    if cards.len() != 5 {
+    if board.count() != 5 {
         return false;
     }
-    let dead = |c: engine::Card| c == hole.card1 || c == hole.card2 || cards.contains(&c);
-    let deck: Vec<engine::Card> = engine::Rank::ALL
-        .iter()
-        .flat_map(|&r| {
-            engine::Suit::ALL
-                .iter()
-                .map(move |&s| engine::Card::new(r, s))
-        })
-        .filter(|c| !dead(*c))
-        .collect();
+    let known = board.iter().fold(super::all_in::mask(hole), |mask, c| {
+        mask | super::all_in::card_bit(c)
+    });
+    let deck = super::terminal::unseen_cards(known);
     let eval = engine::eval::board_eval(board);
     let own = engine::eval::rank_with_board(&eval, &hole);
-    let (mut better, mut total) = (0u32, 0u32);
+    let pairs = deck.len() * (deck.len() - 1) / 2;
+    let threshold = pairs.div_ceil(2);
+    let (mut better, mut remaining) = (0, pairs);
     for (i, &a) in deck.iter().enumerate() {
         for &b in &deck[i + 1..] {
-            total += 1;
             let other = engine::eval::rank_with_board(&eval, &engine::HoleCards::new(a, b));
-            better += u32::from(other > own);
+            better += usize::from(other > own);
+            remaining -= 1;
+            if better >= threshold {
+                return true;
+            }
+            if better + remaining < threshold {
+                return false;
+            }
         }
     }
-    2 * better >= total
+    better >= threshold
 }
 
 /// Boards sampled to price a preflop runout; flop and turn runouts are
