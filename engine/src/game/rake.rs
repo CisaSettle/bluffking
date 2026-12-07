@@ -141,7 +141,7 @@ mod tests {
             seven_deuce: Vec::new(),
             premium_hand: Vec::new(),
             bounty_topups: HashMap::new(),
-            host_insurance: None,
+            host_insurance: Vec::new(),
         };
         assert_eq!(collect(&mut hand, 10, 4, &seats), 0);
         hand.board = board.clone();

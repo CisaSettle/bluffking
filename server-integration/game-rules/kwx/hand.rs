@@ -69,7 +69,6 @@ pub struct Hand {
 }
 
 /// What a seat's public row shows; compared before and after an action.
-#[derive(PartialEq)]
 struct PublicSig {
     count: usize,
     melds: Vec<Meld>,
@@ -79,7 +78,6 @@ struct PublicSig {
 }
 
 /// What a seat's own private fields show.
-#[derive(PartialEq)]
 struct PrivateSig {
     tiles: Vec<Tile>,
     pending: bool,
@@ -124,7 +122,7 @@ impl Hand {
     fn private_sig(&self, i: usize) -> PrivateSig {
         PrivateSig {
             tiles: self.game.seats[i].tiles.clone(),
-            pending: self.pending().any(|s| s == i),
+            pending: self.game.phase.deciding(i),
             drawn: self.drawn(i),
         }
     }
@@ -149,10 +147,21 @@ impl Hand {
         let mut public = 0u8;
         let mut private = 0u8;
         for i in 0..3 {
-            if self.public_sig(i) != before_public[i] {
+            let seat = &self.game.seats[i];
+            let old = &before_public[i];
+            if old.count != seat.tiles.len()
+                || old.melds != seat.melds
+                || old.discards != seat.discards.len()
+                || old.ready != seat.ready
+                || old.delta != self.game.deltas[i]
+            {
                 public |= 1 << i;
             }
-            if self.private_sig(i) != before_private[i] {
+            let old = &before_private[i];
+            if old.tiles != seat.tiles
+                || old.pending != self.game.phase.deciding(i)
+                || old.drawn != self.drawn(i)
+            {
                 private |= 1 << i;
             }
         }

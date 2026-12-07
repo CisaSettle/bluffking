@@ -254,12 +254,14 @@ pub struct HandResult {
     /// stacks include it; economic net is final - starting - this funding.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub bounty_topups: HashMap<u64, u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host_insurance: Option<HostInsurance>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_insurance: Vec<HostInsurance>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostInsurance {
+    pub street: Street,
+    pub pot_index: usize,
     pub host: PlayerId,
     pub buyer: PlayerId,
     pub outs: u8,
@@ -299,7 +301,9 @@ impl HostInsurance {
 impl HandResult {
     pub fn insurance_topup(&self, player: u64) -> u64 {
         self.host_insurance
-            .map_or(0, |insurance| u64::from(insurance.topup_for(player)))
+            .iter()
+            .map(|insurance| u64::from(insurance.topup_for(player)))
+            .sum()
     }
 
     pub fn settlement_topup(&self, player: u64) -> u64 {

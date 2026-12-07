@@ -159,13 +159,20 @@ pub struct RevealShowdownResponse {
 
 #[derive(Deserialize, Serialize)]
 struct InsuranceSeatsRequest {
-    seats: [u8; 2],
+    seats: Vec<u8>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct InsurancePotRequest {
+    contenders: Vec<u8>,
+    eligible: Vec<u8>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct InsuranceOuts {
     pub seat: u8,
-    pub outs: u8,
+    pub outs: Vec<u8>,
+    pub has_chop: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -481,43 +488,83 @@ impl SealedHand {
             .ok_or("second run exceeds the deck")
     }
 
-    fn insurance_outs(&self, seats: [u8; 2]) -> Option<InsuranceOuts> {
-        if self.stage != DealerStage::Turn || seats[0] == seats[1] {
+    fn insurance_outs(&self, eligible: &[u8], contenders: &[u8]) -> Option<InsuranceOuts> {
+        let board_len = match self.stage {
+            DealerStage::Flop => 3,
+            DealerStage::Turn => 4,
+            _ => return None,
+        };
+        if !(2..=3).contains(&eligible.len())
+            || eligible
+                .iter()
+                .enumerate()
+                .any(|(i, seat)| eligible[..i].contains(seat))
+        {
             return None;
         }
-        let holes = [
-            decode_hole(self.hole_cards(seats[0])?).ok()?,
-            decode_hole(self.hole_cards(seats[1])?).ok()?,
-        ];
+        let holes = eligible
+            .iter()
+            .map(|&seat| decode_hole(self.hole_cards(seat)?).ok())
+            .collect::<Option<Vec<_>>>()?;
         let board_start = 2 * self.seats.len();
-        // Use only the contenders' cards and the already disclosed board.
-        // The river and the folded players' private blockers do not price insurance.
-        let cards = deck_cards(self.deck.get(board_start..board_start + 4)?)?;
+        let cards = deck_cards(self.deck.get(board_start..board_start + board_len)?)?;
         let mut board = engine::hand::BoardCards {
             flop: Some(cards.get(..3)?.try_into().ok()?),
-            turn: Some(cards[3]),
+            turn: cards.get(3).copied(),
             river: None,
         };
-        let rank = engine::eval::rank_hand;
-        let leader = match rank(&holes[0], &board).cmp(&rank(&holes[1], &board)) {
-            std::cmp::Ordering::Greater => 0,
-            std::cmp::Ordering::Less => 1,
-            std::cmp::Ordering::Equal => return None,
+        let rank = |h: &engine::HoleCards, b: &engine::hand::BoardCards| {
+            engine::eval::rank_by_variant(self.variant, h, b)
         };
-        let known = [holes[0].as_array(), holes[1].as_array()].concat();
-        let mut outs = 0;
-        for card in (0..52).filter_map(mental_poker::card_id::id_to_card) {
+        let ranks: Vec<_> = holes.iter().map(|hole| rank(hole, &board)).collect();
+        let best = ranks.iter().max()?;
+        let mut leaders = ranks.iter().enumerate().filter(|(_, r)| *r == best);
+        let leader = leaders.next()?.0;
+        if leaders.next().is_some() {
+            return None;
+        }
+        if !(2..=3).contains(&contenders.len()) || !eligible.iter().all(|s| contenders.contains(s))
+        {
+            return None;
+        }
+        let known: Vec<_> = contenders
+            .iter()
+            .map(|&seat| decode_hole(self.hole_cards(seat)?).ok())
+            .collect::<Option<Vec<_>>>()?
+            .iter()
+            .flat_map(|hole| hole.as_array())
+            .collect();
+        let mut outs = Vec::new();
+        let mut has_chop = false;
+        for card in (0..52)
+            .filter(|&id| mental_poker::card_id::contains(self.variant, id))
+            .filter_map(mental_poker::card_id::id_to_card)
+        {
             if known.contains(&card) || cards.contains(&card) {
                 continue;
             }
-            board.river = Some(card);
-            if rank(&holes[1 - leader], &board) > rank(&holes[leader], &board) {
-                outs += 1;
+            if board_len == 3 {
+                board.turn = Some(card);
+            } else {
+                board.river = Some(card);
+            }
+            let buyer = rank(&holes[leader], &board);
+            let opponent = holes
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| *i != leader)
+                .map(|(_, hole)| rank(hole, &board))
+                .max()?;
+            match opponent.cmp(&buyer) {
+                std::cmp::Ordering::Greater => outs.push(mental_poker::card_id::card_to_id(card)),
+                std::cmp::Ordering::Equal => has_chop = true,
+                std::cmp::Ordering::Less => (),
             }
         }
         Some(InsuranceOuts {
-            seat: seats[leader],
+            seat: eligible[leader],
             outs,
+            has_chop,
         })
     }
 
@@ -830,7 +877,7 @@ async fn insurance_outs(
     State(state): State<WorkerState>,
     Path(hand_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(request): Json<InsuranceSeatsRequest>,
+    Json(request): Json<InsurancePotRequest>,
 ) -> impl IntoResponse {
     if !internal_authorized(&headers, &state) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -839,7 +886,7 @@ async fn insurance_outs(
     let Some(hand) = hands.get(&hand_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    Json(hand.insurance_outs(request.seats)).into_response()
+    Json(hand.insurance_outs(&request.eligible, &request.contenders)).into_response()
 }
 
 async fn reveal_insurance_holes(
@@ -855,13 +902,23 @@ async fn reveal_insurance_holes(
     let Some(hand) = hands.get(&hand_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let [a, b] = request.seats;
-    if hand.stage != DealerStage::Turn || a == b {
+    let seats = &request.seats;
+    if !matches!(hand.stage, DealerStage::Flop | DealerStage::Turn)
+        || !(2..=3).contains(&seats.len())
+        || seats
+            .iter()
+            .enumerate()
+            .any(|(i, seat)| seats[..i].contains(seat))
+    {
         return StatusCode::CONFLICT.into_response();
     }
-    match (hand.hole_cards(a), hand.hole_cards(b)) {
-        (Some(a), Some(b)) => Json([a, b]).into_response(),
-        _ => StatusCode::NOT_FOUND.into_response(),
+    match seats
+        .iter()
+        .map(|&seat| hand.hole_cards(seat))
+        .collect::<Option<Vec<_>>>()
+    {
+        Some(holes) => Json(holes).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1620,13 +1677,20 @@ impl ActiveHand {
             && self.client.delivery_received(self.hand_id, seat).await.ok() == Some(false)
     }
 
-    pub async fn insurance_outs(&self, seats: [u8; 2]) -> Result<Option<InsuranceOuts>, String> {
+    pub async fn insurance_outs(
+        &self,
+        eligible: Vec<u8>,
+        contenders: Vec<u8>,
+    ) -> Result<Option<InsuranceOuts>, String> {
         let request = self.client.request(self.client.http.post(format!(
             "{}/internal/hands/{}/insurance-outs",
             self.client.base_url, self.hand_id
         )));
         self.client
-            .send_with_retry(request.json(&InsuranceSeatsRequest { seats }))
+            .send_with_retry(request.json(&InsurancePotRequest {
+                eligible,
+                contenders,
+            }))
             .await?
             .json()
             .await
@@ -1635,20 +1699,23 @@ impl ActiveHand {
 
     pub async fn reveal_insurance_holes(
         &self,
-        seats: [u8; 2],
-    ) -> Result<[[engine::Card; 2]; 2], String> {
+        seats: Vec<u8>,
+    ) -> Result<Vec<[engine::Card; 2]>, String> {
         let request = self.client.request(self.client.http.post(format!(
             "{}/internal/hands/{}/insurance-reveal",
             self.client.base_url, self.hand_id
         )));
-        let [a, b]: [[u8; 2]; 2] = self
+        let holes: Vec<[u8; 2]> = self
             .client
             .send_with_retry(request.json(&InsuranceSeatsRequest { seats }))
             .await?
             .json()
             .await
             .map_err(|e| e.to_string())?;
-        Ok([decode_hole(a)?.as_array(), decode_hole(b)?.as_array()])
+        holes
+            .into_iter()
+            .map(|h| Ok(decode_hole(h)?.as_array()))
+            .collect()
     }
 
     /// Reveal one street; coordinators choose when to publish its snapshot.
@@ -1779,4 +1846,61 @@ pub fn completed_holes(result: &engine::game::HandResult) -> HashMap<u64, [engin
             .map(|s| (s.player_id.inner(), s.hole_cards.as_array())),
     );
     holes
+}
+
+#[cfg(test)]
+mod insurance_tests {
+    use super::*;
+
+    fn id(card: &str) -> u8 {
+        mental_poker::card_id::card_to_id(engine::card::parse_card(card).unwrap())
+    }
+
+    fn turn(cards: &[&str]) -> SealedHand {
+        let hand_id = Uuid::new_v4();
+        let master = [7; 32];
+        let seats = (0..(cards.len() as u8 - 4) / 2).collect();
+        let pending = PendingCommit {
+            master,
+            locked: mental_poker::pf2::LockedDeck::for_variant(
+                &master,
+                hand_id,
+                engine::PokerVariant::Holdem,
+            ),
+            at: tokio::time::Instant::now(),
+        };
+        let (mut hand, _) =
+            SealedHand::new_committed(hand_id, seats, pending, BTreeMap::new()).unwrap();
+        let prefix: Vec<_> = cards.iter().map(|card| id(card)).collect();
+        hand.deck.retain(|card| !prefix.contains(card));
+        hand.deck.splice(..0, prefix);
+        hand.stage = DealerStage::Turn;
+        hand
+    }
+
+    #[test]
+    fn insurance_eight_outs_excludes_full_house_and_ignores_future_order() {
+        let mut hand = turn(&["6d", "8c", "9d", "Kc", "4s", "6c", "3c", "9s"]);
+        let quote = hand.insurance_outs(&[0, 1], &[0, 1]).unwrap();
+        assert_eq!(quote.seat, 0);
+        assert_eq!(quote.outs.len(), 8);
+        assert!(!quote.outs.contains(&id("9c")));
+        hand.deck[8..].reverse();
+        assert_eq!(
+            hand.insurance_outs(&[0, 1], &[0, 1]).unwrap().outs,
+            quote.outs
+        );
+    }
+
+    #[test]
+    fn insurance_chop_is_excluded_and_public_third_hand_blocks_side_pot_outs() {
+        let hand = turn(&["Ah", "Kh", "Ad", "Kd", "2s", "3h", "4d", "5c"]);
+        let quote = hand.insurance_outs(&[0, 1], &[0, 1]).unwrap();
+        assert!(quote.has_chop);
+        assert!(!quote.outs.contains(&id("Ac")));
+        let hand = turn(&["6d", "8c", "2c", "9d", "Kc", "2h", "4s", "6c", "3c", "9s"]);
+        let quote = hand.insurance_outs(&[0, 1], &[0, 1, 2]).unwrap();
+        assert_eq!(quote.outs.len(), 7);
+        assert!(!quote.outs.contains(&id("2c")));
+    }
 }

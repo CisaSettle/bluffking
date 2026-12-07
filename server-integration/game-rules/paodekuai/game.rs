@@ -10,7 +10,9 @@ const HAND_SIZE: usize = 16;
 #[derive(Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Action {
-    Play { cards: Vec<Card> },
+    Play {
+        cards: Vec<Card>,
+    },
     Pass,
     /// Turn auto-play (托管) on. Any seat may toggle it at any time.
     Auto,
@@ -55,6 +57,9 @@ pub struct Match {
     changed_hand: Option<usize>,
     /// The prior actor's hint must be cleared even if they passed.
     previous_turn: Option<usize>,
+    /// Shared by the deadline, private hint and automatic play for this turn.
+    #[serde(skip)]
+    suggestion: std::sync::OnceLock<Option<Vec<Card>>>,
 }
 
 impl Match {
@@ -76,12 +81,14 @@ impl Match {
             abandoned: false,
             changed_hand: None,
             previous_turn: None,
+            suggestion: Default::default(),
         };
         m.deal();
         m
     }
 
     pub fn deal(&mut self) {
+        self.suggestion.take();
         let mut deck: Vec<_> = rules::deck().collect();
         deck.shuffle(&mut rand::rngs::OsRng);
         self.hands = std::array::from_fn(|seat| {
@@ -158,16 +165,22 @@ impl Match {
         }
     }
 
+    fn suggestion(&self) -> Option<&[Card]> {
+        self.suggestion
+            .get_or_init(|| self.decision().suggestion())
+            .as_deref()
+    }
+
     pub fn must_pass(&self) -> bool {
         !self.finished()
             && !self.between_rounds
             && self.last.is_some()
-            && self.decision().suggestion().is_none()
+            && self.suggestion().is_none()
     }
 
-    pub fn hint(&self, seat: usize) -> Option<Vec<Card>> {
+    pub fn hint(&self, seat: usize) -> Option<&[Card]> {
         (!self.finished() && !self.between_rounds && self.turn == seat && !self.auto[seat])
-            .then(|| self.decision().suggestion())
+            .then(|| self.suggestion())
             .flatten()
     }
 
@@ -239,9 +252,10 @@ impl Match {
 
     fn play_for_turn(&mut self) -> Result<(), &'static str> {
         let action = self
-            .decision()
             .suggestion()
-            .map_or(Action::Pass, |cards| Action::Play { cards });
+            .map_or(Action::Pass, |cards| Action::Play {
+                cards: cards.to_vec(),
+            });
         self.act(action)
     }
 
@@ -287,6 +301,7 @@ impl Match {
             }
             Action::Auto | Action::Resume => return Err("not_available"),
         };
+        self.suggestion.take();
         self.changed_hand = changed_hand;
         self.previous_turn = Some(seat);
         self.revision += 1;

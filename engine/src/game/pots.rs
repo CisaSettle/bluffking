@@ -621,7 +621,7 @@ impl GameHand {
             seven_deuce: Vec::new(),
             premium_hand: Vec::new(),
             bounty_topups: HashMap::new(),
-            host_insurance: None,
+            host_insurance: Vec::new(),
         }
     }
 
@@ -859,13 +859,17 @@ impl GameHand {
         ) else {
             return false;
         };
-        if buyer == host || result.host_insurance.is_some() || insurance.premium == 0 {
+        if buyer == host
+            || result
+                .host_insurance
+                .iter()
+                .any(|old| old.street == insurance.street && old.pot_index == insurance.pot_index)
+            || insurance.premium == 0
+        {
             return false;
         }
-        let (buyer_end, host_end) = if insurance.payout > 0 {
-            let Some(payment) = insurance.payout.checked_sub(insurance.premium) else {
-                return false;
-            };
+        let (buyer_end, host_end) = if insurance.payout >= insurance.premium {
+            let payment = insurance.payout - insurance.premium;
             let Some(buyer_end) = buyer_stack
                 .checked_add(payment)
                 .filter(|&v| i32::try_from(v).is_ok())
@@ -875,22 +879,23 @@ impl GameHand {
             insurance.host_topup = payment.saturating_sub(host_stack);
             (buyer_end, host_stack.saturating_sub(payment))
         } else {
+            let payment = insurance.premium - insurance.payout;
             let Some(host_end) = host_stack
-                .checked_add(insurance.premium)
+                .checked_add(payment)
                 .filter(|&v| i32::try_from(v).is_ok())
             else {
                 return false;
             };
-            insurance.buyer_topup = insurance.premium.saturating_sub(buyer_stack);
-            (buyer_stack.saturating_sub(insurance.premium), host_end)
+            insurance.buyer_topup = payment.saturating_sub(buyer_stack);
+            (buyer_stack.saturating_sub(payment), host_end)
         };
         result.final_stacks.insert(buyer, buyer_end);
         result.final_stacks.insert(host, host_end);
-        result.host_insurance = Some(insurance);
+        result.host_insurance.push(insurance);
         for event in &mut self.events {
             if let EngineEvent::HandFinished { result: queued } = event {
                 queued.final_stacks.clone_from(&result.final_stacks);
-                queued.host_insurance = Some(insurance);
+                queued.host_insurance.clone_from(&result.host_insurance);
             }
         }
         true
@@ -1662,7 +1667,7 @@ mod premium_bounty_tests {
             seven_deuce: vec![],
             premium_hand: vec![],
             bounty_topups: HashMap::new(),
-            host_insurance: None,
+            host_insurance: Vec::new(),
         };
         hand.events.push(EngineEvent::HandFinished {
             result: result.clone(),
@@ -1695,6 +1700,8 @@ mod premium_bounty_tests {
         let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
         let awards = result.chips_awarded.clone();
         let contract = HostInsurance {
+            street: Street::River,
+            pot_index: 0,
             host: PlayerId(2),
             buyer: PlayerId(1),
             outs: 4,
@@ -1721,12 +1728,54 @@ mod premium_bounty_tests {
     }
 
     #[test]
+    fn insurance_contracts_settle_independently_by_street_and_pot() {
+        let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
+        let turn = HostInsurance {
+            street: Street::Turn,
+            pot_index: 0,
+            host: PlayerId(2),
+            buyer: PlayerId(1),
+            outs: 6,
+            odds_tenths: 50,
+            premium: 10,
+            payout: 0,
+            host_topup: 0,
+            buyer_topup: 0,
+        };
+        let renewal = HostInsurance {
+            street: Street::River,
+            outs: 20,
+            odds_tenths: 5,
+            premium: 20,
+            payout: 10,
+            ..turn
+        };
+        let side = HostInsurance {
+            pot_index: 1,
+            payout: 15,
+            premium: 3,
+            ..turn
+        };
+        for contract in [turn, renewal, side] {
+            assert!(hand.apply_host_insurance(&mut result, contract));
+            assert!(!hand.apply_host_insurance(&mut result, contract));
+        }
+        assert_eq!(
+            result.final_stacks,
+            HashMap::from([(1, 132), (2, 15), (3, 100), (4, 100)])
+        );
+        assert_eq!(result.host_insurance.len(), 3);
+    }
+
+    #[test]
     fn insurance_preserves_the_quoted_premium_when_rake_reduces_the_tied_award() {
         let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
         result.final_stacks = HashMap::from([(1, 45), (2, 45)]);
         assert!(hand.apply_host_insurance(
             &mut result,
             HostInsurance {
+                street: Street::River,
+                pot_index: 0,
                 host: PlayerId(2),
                 buyer: PlayerId(1),
                 outs: 12,

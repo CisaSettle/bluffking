@@ -61,7 +61,7 @@ pub const LEOPARD_BONUS_ANTES: u64 = 20;
 
 pub const MAX_BONUS_ANTES: u64 = 30;
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BonusConfig {
     pub straight_flush: u64,
     pub leopard: u64,
@@ -91,7 +91,7 @@ impl BonusConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HandConfig {
     pub ante: u64,
     pub max_rounds: u8,
