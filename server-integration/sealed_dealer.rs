@@ -45,7 +45,8 @@ const INTERNAL_TOKEN_HEADER: &str = "x-sealed-dealer-token";
 const DEALER_REQUEST_ATTEMPTS: usize = 3;
 /// A seated human keeps one socket open across hands, so this bounds seated
 /// humans on the dealer, not deals per second.
-const MAX_HOLE_CONNECTIONS: usize = 8192;
+/// Allow 10,000 active human seats with room for transient reconnects.
+const MAX_HOLE_CONNECTIONS: usize = 16_384;
 /// A new socket must present its first ticket within this.
 const HOLE_DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A socket with no VALID ticket for this long closes; the client reopens it

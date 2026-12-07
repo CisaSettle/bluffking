@@ -5,7 +5,7 @@
 //! seed is disclosed only after all its spots are revealed (batches reveal
 //! every card immediately).
 
-use crate::proof::Reveal;
+use crate::proof::{Entropy, Reveal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -65,7 +65,11 @@ pub fn rewards(
     for _ in 0..count * 7 {
         entropy.below(30);
     }
-    Ok((0..count)
+    Ok(draw_rewards(&mut entropy, cost, count))
+}
+
+fn draw_rewards(entropy: &mut Entropy, cost: i64, count: usize) -> Vec<Option<Reward>> {
+    (0..count)
         .map(|_| {
             let mut draw = entropy.below(10_000);
             for (draws, amount) in REWARD_TABLE {
@@ -78,7 +82,7 @@ pub fn rewards(
             }
             None
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +114,28 @@ pub fn payout(cost: i64, lucky: i16, numbers: &[i16; 6]) -> Result<(i64, i16), S
 
 /// Replay every card in a purchase, without an operating-system RNG.
 pub fn generate(reveal: &Reveal, cost: i64, count: usize) -> Result<Vec<Card>, String> {
+    generate_cards(reveal, cost, count).map(|(cards, _)| cards)
+}
+
+/// Continue from the number draws to the reward suffix using the same verified stream.
+pub fn generate_with_rewards(
+    reveal: &Reveal,
+    cost: i64,
+    count: usize,
+    version: u8,
+) -> Result<(Vec<Card>, Vec<Option<Reward>>), String> {
+    if version != REWARD_VERSION {
+        return Err("invalid service reward purchase".into());
+    }
+    let (cards, mut entropy) = generate_cards(reveal, cost, count)?;
+    Ok((cards, draw_rewards(&mut entropy, cost, count)))
+}
+
+fn generate_cards(
+    reveal: &Reveal,
+    cost: i64,
+    count: usize,
+) -> Result<(Vec<Card>, Entropy), String> {
     if reveal.commitment.game != "scratch" {
         return Err("scratch proof has a different game".into());
     }
@@ -129,7 +155,7 @@ pub fn generate(reveal: &Reveal, cost: i64, count: usize) -> Result<Vec<Card>, S
             hits,
         });
     }
-    Ok(cards)
+    Ok((cards, entropy))
 }
 
 pub fn replay(reveal: &Reveal, cost: i64, count: usize, index: usize) -> Result<Card, String> {
@@ -225,6 +251,14 @@ mod tests {
                     vec![Some(Reward::Beans {
                         amount: cost * multiplier
                     })]
+                );
+            }
+            for count in [1, 10, MAX_BATCH_CARDS] {
+                let combined = generate_with_rewards(&reveal, COST, count, REWARD_VERSION).unwrap();
+                assert_eq!(combined.0, generate(&reveal, COST, count).unwrap());
+                assert_eq!(
+                    combined.1,
+                    rewards(&reveal, COST, count, REWARD_VERSION).unwrap()
                 );
             }
             assert!(generate(&reveal, 2, 1).is_err());
