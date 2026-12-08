@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Config {
     pub ante: u64,
-    #[serde(default)]
     pub split: bool,
+    /// 抢庄: every hand opens with each seat choosing 做庄 or 不做庄; a funded
+    /// volunteer deals the hand as the banker, otherwise the house deals.
+    pub grab: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -21,7 +23,6 @@ pub struct Player {
     #[serde(flatten)]
     pub first: Holding,
     pub second: Option<Holding>,
-    #[serde(default)]
     pub last_action: u32,
 }
 impl Player {
@@ -45,16 +46,37 @@ pub struct Holding {
     pub done: bool,
     pub delta: i64,
 }
+/// 抢庄's opening decision: who will bank this hand. No card is dealt yet.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Bidding {
+    pub seats: Vec<(usize, u64)>,
+    /// Each decided seat: `true` = 做庄.
+    pub bids: std::collections::BTreeMap<usize, bool>,
+    /// Random tie-break among volunteers, fixed before anyone decides.
+    pub order: Vec<usize>,
+}
+/// The seat banking this hand: it holds the dealer cards and settles every
+/// player's result zero-sum.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct Bank {
+    pub seat: usize,
+    pub stack: u64,
+    pub delta: i64,
+}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Hand {
-    #[serde(default)]
+    /// Set while 抢庄 decides the banker; the cards are dealt after it.
+    pub bidding: Option<Bidding>,
+    /// A player banker (抢庄); `None` = the house deals.
+    pub bank: Option<Bank>,
+    /// The `seq` at which the cards were dealt (0 without 抢庄).
+    pub dealt_seq: u32,
     pub proof_positions: std::collections::BTreeMap<usize, Vec<usize>>,
-    #[serde(default)]
     pub dealer_positions: Vec<usize>,
     pub players: Vec<Player>,
     pub dealer: Vec<u8>,
-    #[serde(default)]
     split: bool,
+    ante: u64,
     deck: Vec<u8>,
     pub seq: u32,
     pub finished: bool,
@@ -81,7 +103,8 @@ impl Hand {
     pub fn new(
         cfg: Config,
         seats: &[(usize, u64)],
-        mut deck: Vec<u8>,
+        deck: Vec<u8>,
+        order: Vec<usize>,
     ) -> Result<Self, &'static str> {
         if seats.is_empty()
             || seats.len() > 6
@@ -98,12 +121,59 @@ impl Hand {
             }
             seen[c as usize] = true;
         }
-        let proof_positions = seats
+        let mut h = Self {
+            bidding: None,
+            bank: None,
+            dealt_seq: 0,
+            split: cfg.split,
+            proof_positions: Default::default(),
+            dealer_positions: vec![],
+            players: vec![],
+            dealer: vec![],
+            deck,
+            seq: 0,
+            finished: false,
+            ante: cfg.ante,
+        };
+        if !cfg.grab || seats.len() < 2 {
+            h.deal_cards(seats);
+            return Ok(h);
+        }
+        let mut sorted_order = order.clone();
+        sorted_order.sort_unstable();
+        let mut sorted_seats: Vec<usize> = seats.iter().map(|s| s.0).collect();
+        sorted_seats.sort_unstable();
+        if sorted_order != sorted_seats {
+            return Err("invalid_deal");
+        }
+        h.bidding = Some(Bidding {
+            seats: seats.to_vec(),
+            bids: Default::default(),
+            order,
+        });
+        // A seat that cannot fund the bank has only 不做庄.
+        let unfunded: Vec<usize> = seats
+            .iter()
+            .map(|s| s.0)
+            .filter(|s| !h.can_bank(*s))
+            .collect();
+        if let Some(b) = h.bidding.as_mut() {
+            for s in unfunded {
+                b.bids.insert(s, false);
+            }
+        }
+        h.resolve_if_decided();
+        Ok(h)
+    }
+    /// Deals two cards to each seat and the dealer, in seat order.
+    fn deal_cards(&mut self, seats: &[(usize, u64)]) {
+        let deck = &mut self.deck;
+        self.proof_positions = seats
             .iter()
             .enumerate()
             .map(|(i, (seat, _))| (*seat, vec![51 - 2 * i, 50 - 2 * i]))
             .collect();
-        let players = seats
+        self.players = seats
             .iter()
             .map(|&(seat, stack)| Player {
                 seat,
@@ -112,29 +182,93 @@ impl Hand {
                 second: None,
                 first: Holding {
                     cards: vec![deck.pop().unwrap(), deck.pop().unwrap()],
-                    bet: cfg.ante,
+                    bet: self.ante,
                     done: false,
                     delta: 0,
                 },
             })
             .collect();
-        let dealer_positions = vec![deck.len() - 1, deck.len() - 2];
-        let dealer = vec![deck.pop().unwrap(), deck.pop().unwrap()];
-        let mut h = Self {
-            split: cfg.split,
-            proof_positions,
-            dealer_positions,
-            players,
-            dealer,
-            deck,
-            seq: 0,
-            finished: false,
-        };
-        for p in &mut h.players {
-            p.first.done = score(&p.first.cards) == 21 || score(&h.dealer) == 21;
+        self.dealer_positions = vec![deck.len() - 1, deck.len() - 2];
+        self.dealer = vec![deck.pop().unwrap(), deck.pop().unwrap()];
+        self.dealt_seq = self.seq;
+        let dealer_natural = score(&self.dealer) == 21;
+        for p in &mut self.players {
+            p.first.done = score(&p.first.cards) == 21 || dealer_natural;
         }
-        h.settle_if_done();
-        Ok(h)
+        self.settle_if_done();
+    }
+    /// The most one player can win from the bank: split, then double both.
+    fn max_win_antes(&self) -> u64 {
+        if self.split {
+            4
+        } else {
+            2
+        }
+    }
+    /// Whether the seat can bank this hand: it covers every other dealt
+    /// seat's largest possible win.
+    pub fn can_bank(&self, seat: usize) -> bool {
+        let Some(b) = &self.bidding else {
+            return false;
+        };
+        let others = b.seats.len().saturating_sub(1) as u64;
+        b.seats.iter().any(|(s, stack)| {
+            *s == seat
+                && others > 0
+                && *stack
+                    >= self
+                        .ante
+                        .saturating_mul(self.max_win_antes())
+                        .saturating_mul(others)
+        })
+    }
+    /// The seat still owes its 做庄/不做庄 decision.
+    pub fn needs_bid(&self, seat: usize) -> bool {
+        self.bidding
+            .as_ref()
+            .is_some_and(|b| b.seats.iter().any(|s| s.0 == seat) && !b.bids.contains_key(&seat))
+    }
+    pub fn bid(&mut self, seat: usize, bank: bool) -> Result<(), String> {
+        if !self.needs_bid(seat) {
+            return Err("already_acted".into());
+        }
+        if bank && !self.can_bank(seat) {
+            return Err("insufficient_chips".into());
+        }
+        if let Some(b) = self.bidding.as_mut() {
+            b.bids.insert(seat, bank);
+        }
+        self.seq += 1;
+        self.resolve_if_decided();
+        Ok(())
+    }
+    /// Every seat decided: the first volunteer in the random order banks
+    /// and the cards are dealt; with no volunteer the house deals.
+    fn resolve_if_decided(&mut self) {
+        let Some(b) = self
+            .bidding
+            .take_if(|b| b.seats.iter().all(|s| b.bids.contains_key(&s.0)))
+        else {
+            return;
+        };
+        let banker = b
+            .order
+            .iter()
+            .copied()
+            .find(|s| b.bids.get(s) == Some(&true));
+        let seats: Vec<(usize, u64)> = match banker {
+            Some(seat) => {
+                let stack = b.seats.iter().find(|s| s.0 == seat).map_or(0, |s| s.1);
+                self.bank = Some(Bank {
+                    seat,
+                    stack,
+                    delta: 0,
+                });
+                b.seats.iter().copied().filter(|s| s.0 != seat).collect()
+            }
+            None => b.seats,
+        };
+        self.deal_cards(&seats);
     }
     pub fn turn(&self) -> Option<usize> {
         self.players
@@ -222,7 +356,7 @@ impl Hand {
         Ok(())
     }
     fn settle_if_done(&mut self) {
-        if self.turn().is_some() {
+        if self.bidding.is_some() || self.turn().is_some() {
             return;
         }
         if self
@@ -263,6 +397,11 @@ impl Hand {
                 };
             }
         }
+        // The banker takes the other side of every player's result.
+        let total: i64 = self.players.iter().map(Player::delta).sum();
+        if let Some(bank) = self.bank.as_mut() {
+            bank.delta = -total;
+        }
         self.finished = true;
     }
 }
@@ -276,7 +415,17 @@ mod tests {
             .filter(|c| !planned.contains(c))
             .chain(planned.iter().rev().copied())
             .collect();
-        Hand::new(Config { ante: 10, split }, &[(0, stack)], deck).unwrap()
+        Hand::new(
+            Config {
+                ante: 10,
+                split,
+                grab: false,
+            },
+            &[(0, stack)],
+            deck,
+            vec![0],
+        )
+        .unwrap()
     }
 
     #[test]
