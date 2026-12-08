@@ -620,3 +620,47 @@ fn squid_river_size_read_changes_opening_decisions() {
     assert_eq!(run(5, &old), PlayerAction::Check);
     assert_eq!(run(5, &matched), PlayerAction::Raise { amount: Chips(75) });
 }
+
+#[test]
+fn mushroom_commitment_requires_a_live_small_blind_and_a_future_street() {
+    let board = board(["6d", "Kc", "9c", "3s", "Ah"]);
+    let seats = [
+        SeatPublic {
+            seat: 0,
+            stack: 200,
+            ..Default::default()
+        },
+        SeatPublic {
+            seat: 1,
+            stack: 60,
+            committed_this_street: 90,
+            ..Default::default()
+        },
+        SeatPublic {
+            seat: 2,
+            folded: true,
+            ..Default::default()
+        },
+    ];
+    let mut rng = StdRng::seed_from_u64(2);
+    let mut ctx = opening(&mut rng, &board, &seats);
+    ctx.street = Street::Turn;
+    ctx.last_aggressor_seat = Some(1);
+    let pool = |small_blind| AllInPublic {
+        contributions: vec![],
+        shared_ante: None,
+        squid: None,
+        mushrooms: Some(MushroomPublic {
+            small_blind,
+            planted: vec![(0, 20), (1, 20), (2, 20)],
+        }),
+    };
+    ctx.all_in_public = Some(pool(2));
+    assert_eq!(mushroom::committed_bettor(&ctx), None);
+    assert_eq!(mushroom::raise_width(&ctx, 1), 0.0);
+    ctx.all_in_public = Some(pool(1));
+    assert_eq!(mushroom::committed_bettor(&ctx), Some(1));
+    assert!(mushroom::raise_width(&ctx, 1) > 0.0);
+    ctx.street = Street::River;
+    assert_eq!(mushroom::committed_bettor(&ctx), None);
+}

@@ -65,6 +65,16 @@ const BIG_RAISE_BASE: u8 = 34;
 const PREFLOP_DEEP_RERAISE: u8 = 37;
 const FOUR_BET_POT_OFFSET: u8 = 40;
 
+// Lines 128–226 are the corresponding human wagers from the small blind
+// when winning the main pot alone also wins other seats' planted chips.
+fn wager_line(line: u8, mushroom_sb: bool) -> u8 {
+    if mushroom_sb {
+        128 + line
+    } else {
+        line
+    }
+}
+
 // 80–95: strictly river all-ins. Separate opening bets, raises and four-bet pots.
 fn river_shove_line(fact: &StreetActionFact, own_call: u32, four_bet_pot: bool) -> u8 {
     let price = fact.to_call_before.0;
@@ -114,7 +124,7 @@ fn line(
     street: Street,
     facts: &[StreetActionFact],
     index: usize,
-    big_blind: u32,
+    (small_blind, big_blind): (u32, u32),
     all_in: bool,
     four_bet_pot: bool,
 ) -> Option<u8> {
@@ -164,9 +174,15 @@ fn line(
             && fact.to_call_before.0 == 0
             && raise <= pot + u64::from(big_blind)
             && big_line(street, fact, big_blind).is_some());
+    // The table's half-pot preset rounds to the nearest small blind. Match
+    // only that exact grid point for an opening bet. A raise over a wager
+    // uses a different raise-to base and is learned separately.
+    let step = u64::from(small_blind.clamp(1, big_blind.max(1)));
+    let snapped_half = (pot + step) / (2 * step) * step;
+    let half_preset = fact.to_call_before.0 == 0 && raise == snapped_half;
     let size = if all_in || over_pot {
         2
-    } else if raise <= pot.div_ceil(2) {
+    } else if raise <= pot.div_ceil(2) || half_preset {
         0
     } else {
         1
@@ -269,7 +285,7 @@ pub fn pot_contest(
 }
 
 /// Pressure of the line a bot faces on this street: the street's last wager
-/// increase, when a human made it. `human` returns `(user, all_in)` for a
+/// increase, when a human made it. `human` returns `(user, all_in, mushroom_sb)` for a
 /// human player and `None` for a bot. `own_call` is what the bot itself can put in to call
 /// (its stack caps it). River shove reads use that effective price. Other
 /// wagers get the big-line read when the call reaches the big size.
@@ -277,22 +293,30 @@ pub fn facing_pressure(
     pressure: impl Fn(u8, Option<Uuid>) -> f64,
     street: Street,
     facts: &[StreetActionFact],
-    big_blind: u32,
+    blinds: (u32, u32),
     own_call: u32,
     four_bet_pot: bool,
-    human: impl Fn(PlayerId) -> Option<(Option<Uuid>, bool)>,
+    human: impl Fn(PlayerId) -> Option<(Option<Uuid>, bool, bool)>,
 ) -> f64 {
     let Some(index) = facts.iter().rposition(|f| f.increased_bet) else {
         return 0.0;
     };
-    let Some((user, all_in)) = human(facts[index].player_id) else {
+    let Some((user, all_in, mushroom_sb)) = human(facts[index].player_id) else {
         return 0.0;
     };
-    let read = |line| pressure(line, user);
+    let read = |line| {
+        let ordinary = pressure(line, user);
+        if !mushroom_sb {
+            return ordinary;
+        }
+        let matched = pressure(wager_line(line, true), user);
+        matched + ordinary * (1.0 - matched.abs())
+    };
     let s = if street == Street::River && all_in {
         read(river_shove_line(&facts[index], own_call, four_bet_pot))
     } else {
-        let s = line(street, facts, index, big_blind, all_in, four_bet_pot).map_or(0.0, read);
+        let (_, big_blind) = blinds;
+        let s = line(street, facts, index, blinds, all_in, four_bet_pot).map_or(0.0, read);
         // A big wager's own read leads; the pot-fraction read fills in the rest.
         let own_big =
             f64::from(own_call) >= super::commitment::START_BB * f64::from(big_blind.max(1));
@@ -327,6 +351,8 @@ pub struct HumanResult {
     /// Side-game value (chips) of the pot this player took uncontested; the squid
     /// token a fold gives away with the pot. 0 without a live side game.
     pub token: f64,
+    /// Other seats' planted chips this small blind can harvest.
+    pub mushroom_prize: u64,
     /// Tabled a bluff at a river showdown ([`tabled_bluff`]).
     pub bluff: bool,
 }
@@ -521,13 +547,14 @@ pub fn runout_luck(
 #[allow(clippy::too_many_arguments)]
 pub fn observe_hand(
     beans: bool,
-    big_blind: u32,
+    blinds: (u32, u32),
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
     bot_squid: impl Fn(PlayerId) -> Option<bool>,
     humans: impl IntoIterator<Item = HumanResult>,
     bots: impl IntoIterator<Item = BotResult>,
 ) {
+    let (_, big_blind) = blinds;
     let humans: Vec<HumanResult> = humans.into_iter().collect();
     observe_openings(beans, &bot_squid, big_blind, streets, dealt, &humans, bots);
     let bb = f64::from(big_blind.max(1));
@@ -575,7 +602,7 @@ pub fn observe_hand(
                 } else {
                     risked >= u64::from(h.start)
                 };
-            let Some(line) = line(*street, facts, index, big_blind, all_in, four_bet_pot) else {
+            let Some(line) = line(*street, facts, index, blinds, all_in, four_bet_pot) else {
                 continue;
             };
             // A later raise changes whose wager subsequent seats are answering.
@@ -642,6 +669,11 @@ pub fn observe_hand(
                     Outcome::Uncontested if squid => net + h.token.max(0.0),
                     _ => net,
                 };
+                let net = if matches!(outcome, Outcome::Uncontested) {
+                    net + h.mushroom_prize as f64
+                } else {
+                    net
+                };
                 let mut lines = [false; 4];
                 let first = river_shove_line(&facts[index], 0, four_bet_pot);
                 if *street == Street::River && all_in && !human_continued {
@@ -672,7 +704,7 @@ pub fn observe_hand(
                     crate::bot_adapt::observe(Observation {
                         game: game(squid),
                         beans,
-                        line,
+                        line: wager_line(line, h.mushroom_prize > 0),
                         user: h.user,
                         risked: risked as f64 / bb,
                         net: net / bb,
@@ -903,6 +935,172 @@ mod tests {
     use crate::bot::BotPersona;
 
     #[test]
+    fn personal_opening_read_recognizes_the_tables_half_pot_grid() {
+        use engine::Chips;
+        let classify = |street, pot, amount, price, sb, shove, deep| {
+            let fact = StreetActionFact {
+                player_id: PlayerId(1),
+                action: PlayerAction::Raise {
+                    amount: Chips(amount),
+                },
+                amount: Chips(amount),
+                committed_to: Chips(amount),
+                stack_before: Chips(43963),
+                stack_after: Chips(43963 - amount),
+                to_call_before: Chips(price),
+                pot_before: Chips(pot),
+                increased_bet: true,
+                full_raise: true,
+            };
+            line(street, &[fact], 0, (sb, 100), shove, deep)
+        };
+        assert_eq!(
+            classify(Street::River, 30456, 15250, 0, 50, false, false),
+            Some(12)
+        );
+        assert_eq!(
+            classify(Street::Flop, 6350, 3200, 0, 50, false, false),
+            Some(6)
+        );
+        assert_eq!(
+            classify(Street::Turn, 8750, 4400, 0, 50, false, true),
+            Some(49)
+        );
+        assert_eq!(
+            classify(Street::River, 30456, 15251, 0, 50, false, false),
+            Some(13)
+        );
+        assert_eq!(
+            classify(Street::River, 30456, 15250, 0, 10, false, false),
+            Some(13)
+        );
+        assert_eq!(
+            classify(Street::River, 30456, 15250, 0, 50, true, false),
+            Some(14)
+        );
+        assert_eq!(
+            classify(Street::River, 30356, 15350, 100, 50, false, false),
+            Some(22)
+        );
+    }
+
+    #[test]
+    fn rounded_flop_open_uses_the_bettors_half_pot_history() {
+        use crate::bot_adapt::{import, Saved};
+        use engine::Chips;
+        // Observed 50/100 squid table. Reuse the saved size and big-bet
+        // reads with a fresh test owner, at their snapshot time.
+        let owner = Uuid::new_v4();
+        let saved = [(6, 0.2249), (7, 0.5427), (31, 0.2521)].map(|(line, pressure)| Saved {
+            game: Game::HoldemSquid as u8,
+            beans: true,
+            line,
+            pressure,
+        });
+        assert!(import(Some(owner), &saved, std::time::Duration::ZERO));
+        let pressure = |user, amount| {
+            let fact = StreetActionFact {
+                player_id: PlayerId(1),
+                action: PlayerAction::Raise {
+                    amount: Chips(amount),
+                },
+                amount: Chips(amount),
+                committed_to: Chips(amount),
+                stack_before: Chips(20000),
+                stack_after: Chips(20000 - amount),
+                to_call_before: Chips::ZERO,
+                pot_before: Chips(6350),
+                increased_bet: true,
+                full_raise: true,
+            };
+            facing_pressure(
+                |line, user| player_pressure(BotPersona::Shark, true, true, line, user),
+                Street::Flop,
+                &[fact],
+                (50, 100),
+                amount,
+                false,
+                |_| Some((Some(user), false, false)),
+            )
+        };
+        assert_eq!(pressure(owner, 3200), pressure(owner, 3175));
+        assert_eq!(pressure(owner, 3200), 0.0);
+        assert!((pressure(owner, 3250) - 0.2427).abs() < 0.0001);
+        assert_eq!(pressure(Uuid::new_v4(), 3250), 0.0);
+    }
+
+    #[test]
+    fn mushroom_river_steals_train_only_this_small_blinds_defence() {
+        use engine::Chips;
+        let bettor = PlayerId(1);
+        let bot = PlayerId(2);
+        let user = Uuid::new_v4();
+        // Three actual 50/100 river pots. Poker winnings exclude the 6,000
+        // in other players' mushrooms. Use no squid bonus in this scenario.
+        for (pot, bet, invested) in [
+            (10800, 7200, 12050),
+            (9350, 6250, 10050),
+            (30456, 15250, 30128),
+        ] {
+            let wager = StreetActionFact {
+                player_id: bettor,
+                action: PlayerAction::Raise { amount: Chips(bet) },
+                amount: Chips(bet),
+                committed_to: Chips(bet),
+                stack_before: Chips(50000),
+                stack_after: Chips(50000 - bet),
+                to_call_before: Chips::ZERO,
+                pot_before: Chips(pot),
+                increased_bet: true,
+                full_raise: true,
+            };
+            let fold = StreetActionFact {
+                player_id: bot,
+                action: PlayerAction::Fold,
+                amount: Chips::ZERO,
+                committed_to: Chips::ZERO,
+                stack_before: Chips(40000),
+                stack_after: Chips(40000),
+                to_call_before: Chips(bet),
+                pot_before: Chips(pot + bet),
+                increased_bet: false,
+                full_raise: false,
+            };
+            observe_hand(
+                true,
+                (50, 100),
+                &[(Street::River, vec![wager, fold])],
+                &[bettor, bot],
+                |p| (p == bot).then_some(false),
+                [HumanResult {
+                    player: bettor,
+                    user,
+                    start: 60000,
+                    end: i64::from(60000 + pot + bet - invested),
+                    awarded: pot + bet,
+                    luck: 0.0,
+                    token: 0.0,
+                    mushroom_prize: 6000,
+                    bluff: false,
+                }],
+                [],
+            );
+        }
+        let big = |owner, sb| {
+            player_pressure(
+                BotPersona::Shark,
+                true,
+                false,
+                wager_line(33, sb),
+                Some(owner),
+            )
+        };
+        assert!(big(user, true) > 0.10);
+        assert_eq!(big(user, false), 0.0);
+        assert_eq!(big(Uuid::new_v4(), true), 0.0);
+    }
+
+    #[test]
     fn overpot_folds_train_only_the_responding_seats_context() {
         let player = PlayerId(1);
         let other = PlayerId(2);
@@ -948,7 +1146,7 @@ mod tests {
         for _ in 0..12 {
             observe_hand(
                 true,
-                10,
+                (5, 10),
                 &streets,
                 &[player, other, responder],
                 |id| {
@@ -968,6 +1166,7 @@ mod tests {
                     awarded: 220,
                     luck: 0.0,
                     token: 80.0,
+                    mushroom_prize: 0,
                     bluff: false,
                 }],
                 [],
@@ -978,10 +1177,10 @@ mod tests {
                 |line, id| player_pressure(BotPersona::Shark, true, squid, line, id),
                 Street::River,
                 std::slice::from_ref(&bet),
-                10,
+                (5, 10),
                 120,
                 false,
-                |_| Some((Some(user), false)),
+                |_| Some((Some(user), false, false)),
             )
         };
         assert!(read(user, false) > 0.0);
@@ -1050,7 +1249,7 @@ mod tests {
         for _ in 0..12 {
             observe_hand(
                 true,
-                3000,
+                (1500, 3000),
                 &streets,
                 &[bettor, blind, opener],
                 |p| (p != bettor).then_some(true),
@@ -1062,6 +1261,7 @@ mod tests {
                     awarded: 390600,
                     luck: 0.0,
                     token: 120000.0,
+                    mushroom_prize: 0,
                     bluff: false,
                 }],
                 [],
@@ -1072,10 +1272,10 @@ mod tests {
                 |line, id| player_pressure(BotPersona::Shark, true, true, line, id),
                 Street::Preflop,
                 facts,
-                3000,
+                (1500, 3000),
                 218400,
                 false,
-                |_| Some((Some(owner), true)),
+                |_| Some((Some(owner), true, false)),
             )
         };
         let reraised = [raise.clone(), shove.clone()];
@@ -1109,10 +1309,10 @@ mod tests {
                 |line, user| player_pressure(BotPersona::Shark, true, false, line, user),
                 Street::River,
                 &[fact],
-                10,
+                (5, 10),
                 call,
                 four_bet,
-                |_| Some((Some(person), true)),
+                |_| Some((Some(person), true, false)),
             )
         };
         let settle = |person, call| {
@@ -1130,7 +1330,7 @@ mod tests {
             };
             observe_hand(
                 true,
-                10,
+                (5, 10),
                 &[(Street::River, vec![large.clone(), call_fact])],
                 &[PlayerId(1), PlayerId(2), PlayerId(3)],
                 |id| match id.inner() {
@@ -1146,6 +1346,7 @@ mod tests {
                     awarded: 100 + 2 * call,
                     luck: 0.0,
                     token: 0.0,
+                    mushroom_prize: 0,
                     bluff: false,
                 }],
                 [BotResult {
