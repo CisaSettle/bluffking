@@ -6,6 +6,8 @@ pub struct Config {
     pub split: bool,
     /// 抢庄: every hand opens with each seat choosing 做庄 or 不做庄; a funded
     /// volunteer deals the hand as the banker, otherwise the house deals.
+    /// Rooms checkpointed before this option existed restore as house-banked.
+    #[serde(default)]
     pub grab: bool,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -70,12 +72,16 @@ pub struct Hand {
     /// A player banker (抢庄); `None` = the house deals.
     pub bank: Option<Bank>,
     /// The `seq` at which the cards were dealt (0 without 抢庄).
+    #[serde(default)]
     pub dealt_seq: u32,
     pub proof_positions: std::collections::BTreeMap<usize, Vec<usize>>,
     pub dealer_positions: Vec<usize>,
     pub players: Vec<Player>,
     pub dealer: Vec<u8>,
     split: bool,
+    /// Read only while dealing or bidding; a hand checkpointed before 抢庄
+    /// was already dealt, so its missing value is never used.
+    #[serde(default)]
     ante: u64,
     deck: Vec<u8>,
     pub seq: u32,
