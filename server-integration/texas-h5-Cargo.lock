@@ -3140,6 +3140,7 @@ dependencies = [
  "md-5",
  "mental-poker",
  "openssl",
+ "parking_lot",
  "prost",
  "rand 0.8.6",
  "rand_core 0.6.4",

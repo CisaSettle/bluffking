@@ -2,6 +2,9 @@
 //! consecutive cards per ascending seat, NOT Hold'em's two rounds and board.
 //! Default dealing uses the shared player commit/reveal exchange.
 //! Only completed hands can be opened, never the master.
+//! 纯数字 rooms (`niuniu-number-v1`) deal the same 52-card final deck in order,
+//! skipping J/Q/K; the proof opens every position up to the last dealt card,
+//! so the skipped cards are shown to be face cards.
 
 use super::rules::Card;
 use mental_poker::pf2;
@@ -10,6 +13,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub const LAYOUT: &str = "niuniu-five-v1";
+pub const NUMBER_LAYOUT: &str = "niuniu-number-v1";
 
 /// Checkpoint and private database column only. Never serialize into a view.
 #[derive(Clone, Serialize, Deserialize)]
@@ -19,6 +23,9 @@ pub struct Secret {
     commit: String,
     seats: Vec<u8>,
     exchange: crate::zjh::fairness::Stored,
+    /// 纯数字: J/Q/K positions are skipped when dealing.
+    #[serde(default)]
+    number_only: bool,
 }
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,8 +39,16 @@ impl Secret {
         self.exchange.public()
     }
 
+    pub fn layout(&self) -> &'static str {
+        if self.number_only {
+            NUMBER_LAYOUT
+        } else {
+            LAYOUT
+        }
+    }
+
     pub fn commitment(&self) -> Value {
-        json!({"scheme": pf2::SCHEME, "layout": LAYOUT, "hand_id": self.hand_id,
+        json!({"scheme": pf2::SCHEME, "layout": self.layout(), "hand_id": self.hand_id,
             "commit": self.commit, "dealt_seats": self.seats, "entropy": "players", "exchange": self.exchange.public()})
     }
 }
@@ -46,7 +61,23 @@ pub(crate) fn card(id: u8) -> Card {
     }
 }
 
-pub fn deal(pending: &crate::zjh::fairness::Pending) -> Result<(Secret, Vec<Card>), &'static str> {
+/// pf2 ids 36..47 are J, Q and K.
+fn face(id: u8) -> bool {
+    (36..48).contains(&id)
+}
+
+/// Final-deck positions that are dealt, in deal order: all of them, or with
+/// 纯数字 only those that are not J/Q/K.
+fn dealt_positions(ids: &[u8], number_only: bool) -> Vec<usize> {
+    (0..ids.len())
+        .filter(|p| !(number_only && face(ids[*p])))
+        .collect()
+}
+
+pub fn deal(
+    pending: &crate::zjh::fairness::Pending,
+    number_only: bool,
+) -> Result<(Secret, Vec<Card>), &'static str> {
     if pending.phase != crate::zjh::fairness::Phase::Ready {
         return Err("entropy_not_ready");
     }
@@ -62,10 +93,10 @@ pub fn deal(pending: &crate::zjh::fairness::Pending) -> Result<(Secret, Vec<Card
     if hex::encode(locked.commit()) != stored.commitment {
         return Err("commit_mismatch");
     }
-    let deck = locked
-        .final_card_ids(&stored.inputs.client_seeds)
+    let ids = locked.final_card_ids(&stored.inputs.client_seeds);
+    let deck = dealt_positions(&ids, number_only)
         .into_iter()
-        .map(card)
+        .map(|p| card(ids[p]))
         .collect();
     Ok((
         Secret {
@@ -74,6 +105,7 @@ pub fn deal(pending: &crate::zjh::fairness::Pending) -> Result<(Secret, Vec<Card
             commit: stored.commitment.clone(),
             seats: stored.dealt_seats.clone(),
             exchange: stored.clone(),
+            number_only,
         },
         deck,
     ))
@@ -97,6 +129,10 @@ pub(super) fn build_proof(
     }
     let seeds = &secret.exchange.inputs.client_seeds;
     let ids = locked.final_card_ids(seeds);
+    let dealt = dealt_positions(&ids, secret.number_only);
+    let dealt = dealt
+        .get(..secret.seats.len() * 5)
+        .ok_or("invalid_proof_roster")?;
     let players = players.as_array().ok_or("invalid_players")?;
     if players.len() != secret.seats.len() {
         return Err("roster_mismatch");
@@ -113,9 +149,9 @@ pub(super) fn build_proof(
             return Err("roster_mismatch");
         }
         let actual = p["cards"].as_array().ok_or("missing_cards")?;
-        let expected: Vec<String> = ids[pos * 5..pos * 5 + 5]
+        let expected: Vec<String> = dealt[pos * 5..pos * 5 + 5]
             .iter()
-            .map(|id| card(*id).code())
+            .map(|p| card(ids[*p]).code())
             .collect();
         if actual.len() != 5
             || actual
@@ -126,8 +162,9 @@ pub(super) fn build_proof(
             return Err("card_mismatch");
         }
     }
-    // All participants show at Niuniu completion. Undealt positions never open.
-    let positions: Vec<usize> = (0..secret.seats.len() * 5).collect();
+    // All participants show at Niuniu completion. Undealt positions never open,
+    // except 纯数字's skipped J/Q/K before the last dealt card.
+    let positions: Vec<usize> = (0..=dealt[dealt.len() - 1]).collect();
     locked
         .bundle(
             seeds,

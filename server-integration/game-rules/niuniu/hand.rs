@@ -127,7 +127,10 @@ impl Hand {
         deck: Vec<Card>,
         banker_order: Vec<usize>,
     ) -> Result<Self, &'static str> {
-        if !engine::deck_valid(&deck, 52, |c| c.valid()) {
+        let number_only = cfg.rules.number_only;
+        if !engine::deck_valid(&deck, cfg.rules.deck_size(), |c| {
+            c.valid() && !(number_only && c.rank > 10)
+        }) {
             return Err("invalid_hand");
         }
         let mut hand = Self::build(cfg, seats, banker_order, |i, n| deck[i * 5 + n])?;
