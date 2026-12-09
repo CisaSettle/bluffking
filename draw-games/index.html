@@ -29,7 +29,7 @@
     <main>
       <article id="zh" lang="zh-CN">
         <h1>彩票与骰宝：公开过程，独立复核</h1>
-        <p><code>draw-games/</code> 是现有 BluffKing 开源仓库的子目录。这里公开开奖输入、确定性抽样、中奖计算和购票封盘规则，并提供无需连接 BluffKing 的离线验证器。覆盖定期开奖、刮刮乐、骰宝、鱼虾蟹、百家乐、俄罗斯转盘、老虎机、水果机、娃娃机和 2048；金豆无现金价值，刮刮乐还可赢取站内会员时长。</p>
+        <p><code>draw-games/</code> 是现有 BluffKing 开源仓库的子目录。这里公开开奖输入、确定性抽样、中奖计算和购票封盘规则，并提供无需连接 BluffKing 的离线验证器。覆盖定期开奖、刮刮乐、骰宝、鱼虾蟹、百家乐、轮盘、老虎机、水果机、娃娃机和 2048；金豆无现金价值，刮刮乐还可赢取站内会员时长。</p>
         <p class="notice">定期开奖使用 <code>bluffking-lottery-drand-v5-instant</code>。开奖后可从「我的彩票」下载证明并与购票回执核对。线上组件版本与提交见<a href="https://app.bluffking.ai/release-components.json">发布清单</a>。</p>
         <p>代码采用根目录的 <a href="../LICENSE">AGPL-3.0-only 许可证</a>，品牌规则见 <a href="../TRADEMARKS.md">商标说明</a>。仓库不含玩家数据、运行密钥、未揭示种子或未来实际开奖结果。</p>
 
@@ -70,7 +70,7 @@
         <p>定期开奖的选号规范化、复式注数、倍数、成本和完整练习豆奖表都在 <a href="verifier/src/lottery.rs">lottery.rs</a>。这套库同时被本版本后台与离线验证器引用，避免各自维护一份计算代码。</p>
 
         <h2>独立复核</h2>
-        <p>俄罗斯转盘、老虎机、水果机、娃娃机和 2048 共用<a href="verifier/src/solo.rs">单人开奖协议</a>。浏览器在提交前保存服务器种子承诺、自己的随机种子和本轮输入，结算后可导出并离线复算。2048 的证明核对初始随机种子。领取返还后，导出文件还可重放操作并核对按规则应得的返还。运营方仍可拒绝或中止请求。</p>
+        <p>轮盘、老虎机、水果机、娃娃机和 2048 共用<a href="verifier/src/solo.rs">单人开奖协议</a>。浏览器在提交前保存服务器种子承诺、自己的随机种子和本轮输入，结算后可导出并离线复算。2048 的证明核对初始随机种子。领取返还后，导出文件还可重放操作并核对按规则应得的返还。运营方仍可拒绝或中止请求。</p>
         <p>本版本在游戏内「工具 → 彩票公平性验证」提供证明与开奖前回执的上传、粘贴和核对；彩票记录中的「在工具中验证」可直接带入证明。在线工具把输入提交服务器，调用与命令行相同的 <a href="verifier/src/document.rs">文档及回执验证器</a>。需要独立验证时，可<a href="https://github.com/CisaSettle/bluffking/archive/refs/heads/main.zip">下载开源代码 ZIP</a>，解压后在仓库根目录执行以下命令（先安装 Rust/Cargo）；构建完成后的验证过程不联网。此说明描述当前源码功能，不代表生产部署状态。</p>
         <p>从公开仓库根目录构建独立验证器。首次构建可能下载锁定依赖；运行验证器不联网，不需要数据库或 BluffKing 账号。</p>
         <pre><code>cargo build --locked --manifest-path draw-games/verifier/Cargo.toml

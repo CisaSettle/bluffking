@@ -41,8 +41,197 @@ pub const MARKSIX_SPECIAL_TIER: i16 = 8;
 pub const FC3D_STRAIGHT: i64 = 1_040;
 pub const FC3D_GROUP3: i64 = 346;
 pub const FC3D_GROUP6: i64 = 173;
-/// 秒秒彩: what one 2-bean 注 says about the three drawn digits. Any triple
-/// (豹子) beats 大小单双, as in 押大小. Declared in ticket order.
+/// 秒秒彩 per-注 price under the 28 rules; [`Bet`] prizes are whole beans at it.
+pub const MIAOMIAO_UNIT: i64 = 20;
+/// Price of a legacy [`Pick`] 注.
+pub const LEGACY_UNIT: i64 = 2;
+/// 数字 (exact sum) beans per winning 20-bean 注 by `min(sum, 27 - sum)`:
+/// 488×, 128×, 88×, 58×, 48×, 38×, 28×, 18×, 15×, 15×, 14×, 13×, 12×, 11×.
+pub const SUM_PRIZE: [i64; 14] = [
+    9_760, 2_560, 1_760, 1_160, 960, 760, 560, 360, 300, 300, 280, 260, 240, 220,
+];
+
+/// 秒秒彩 (28 rules): one 注 about the sum (0–27) or pattern of the three
+/// drawn digits. Declared in ticket order; [`Bet::Sum`] last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Bet {
+    /// Sum 14–27.
+    Big,
+    /// Sum 0–13.
+    Small,
+    Odd,
+    Even,
+    BigOdd,
+    BigEven,
+    SmallOdd,
+    SmallEven,
+    /// 极大: sum 22–27.
+    Max,
+    /// 极小: sum 0–5.
+    Min,
+    /// 龙: sum % 3 == 0.
+    Dragon,
+    /// 虎: sum % 3 == 1.
+    Tiger,
+    /// 豹: sum % 3 == 2.
+    Leopard,
+    Triple,
+    /// Three neighbouring digits in any order; 9 and 0 are neighbours.
+    Straight,
+    /// Exactly two equal digits.
+    Pair,
+    /// 数字: this exact sum.
+    Sum(u8),
+}
+
+/// What one 注 does at a draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Lose,
+    /// 回本: the stake comes back.
+    Refund,
+    Win,
+}
+
+impl Bet {
+    pub const NAMED: [Bet; 16] = [
+        Bet::Big,
+        Bet::Small,
+        Bet::Odd,
+        Bet::Even,
+        Bet::BigOdd,
+        Bet::BigEven,
+        Bet::SmallOdd,
+        Bet::SmallEven,
+        Bet::Max,
+        Bet::Min,
+        Bet::Dragon,
+        Bet::Tiger,
+        Bet::Leopard,
+        Bet::Triple,
+        Bet::Straight,
+        Bet::Pair,
+    ];
+    const COUNT: usize = Self::NAMED.len() + 28;
+
+    fn name(self) -> String {
+        match self {
+            Bet::Big => "big".into(),
+            Bet::Small => "small".into(),
+            Bet::Odd => "odd".into(),
+            Bet::Even => "even".into(),
+            Bet::BigOdd => "big_odd".into(),
+            Bet::BigEven => "big_even".into(),
+            Bet::SmallOdd => "small_odd".into(),
+            Bet::SmallEven => "small_even".into(),
+            Bet::Max => "max".into(),
+            Bet::Min => "min".into(),
+            Bet::Dragon => "dragon".into(),
+            Bet::Tiger => "tiger".into(),
+            Bet::Leopard => "leopard".into(),
+            Bet::Triple => "triple".into(),
+            Bet::Straight => "straight".into(),
+            Bet::Pair => "pair".into(),
+            Bet::Sum(n) => format!("sum{n}"),
+        }
+    }
+
+    fn parse(name: &str) -> Option<Bet> {
+        if let Some(n) = name.strip_prefix("sum") {
+            let n: u8 = n.parse().ok()?;
+            return (n <= 27 && n.to_string() == name[3..]).then_some(Bet::Sum(n));
+        }
+        Bet::NAMED.into_iter().find(|bet| bet.name() == name)
+    }
+
+    /// The 28 rules: 13 refunds 小/单/小单, 14 refunds 大/双/大双, and a pair
+    /// adding to 13 or 14 refunds 对子. A pair, straight or triple never
+    /// voids 大小单双 or a combination: they pay as usual.
+    pub fn outcome(self, digits: [i16; 3]) -> Outcome {
+        let [a, b, c] = digits;
+        let sum = a + b + c;
+        let (big, odd) = (sum >= 14, sum % 2 == 1);
+        let kinds = [a, b, c]
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
+        let refund = match self {
+            Bet::Small | Bet::Odd | Bet::SmallOdd => sum == 13,
+            Bet::Big | Bet::Even | Bet::BigEven => sum == 14,
+            Bet::Pair => kinds == 2 && (sum == 13 || sum == 14),
+            _ => false,
+        };
+        if refund {
+            return Outcome::Refund;
+        }
+        let won = match self {
+            Bet::Big => big,
+            Bet::Small => !big,
+            Bet::Odd => odd,
+            Bet::Even => !odd,
+            Bet::BigOdd => big && odd,
+            Bet::BigEven => big && !odd,
+            Bet::SmallOdd => !big && odd,
+            Bet::SmallEven => !big && !odd,
+            Bet::Max => sum >= 22,
+            Bet::Min => sum <= 5,
+            Bet::Dragon => sum % 3 == 0,
+            Bet::Tiger => sum % 3 == 1,
+            Bet::Leopard => sum % 3 == 2,
+            Bet::Triple => kinds == 1,
+            Bet::Straight => {
+                (0..10).any(|low| (0..3).all(|step| digits.contains(&((low + step) % 10))))
+            }
+            Bet::Pair => kinds == 2,
+            Bet::Sum(n) => sum == i16::from(n),
+        };
+        if won {
+            Outcome::Win
+        } else {
+            Outcome::Lose
+        }
+    }
+
+    /// Beans per winning 20-bean 注 (stake included) and its tier (1 豹子,
+    /// 2 顺子, 3 对子, 4 大小单双/龙虎豹, 5 数字, 6 极大极小, 7 组合; tiers 1–4
+    /// keep their legacy [`Pick`] meaning). Returns at a fair draw: 大小单双
+    /// 96.75%, 大单/小双 97%, 大双/小单 96.7%, 龙虎豹 ~95%, 顺子 90%,
+    /// 极大极小 84%, 对子 75%, 豹子 66%, 数字 38–90%.
+    pub fn prize(self) -> (i64, i16) {
+        match self {
+            Bet::Triple => (1_320, 1),
+            Bet::Straight => (300, 2),
+            Bet::Pair => (60, 3),
+            Bet::Big | Bet::Small | Bet::Odd | Bet::Even => (42, 4),
+            Bet::Dragon | Bet::Tiger | Bet::Leopard => (57, 4),
+            Bet::Sum(n) => (SUM_PRIZE[usize::from(n.min(27 - n))], 5),
+            Bet::Max | Bet::Min => (300, 6),
+            Bet::BigOdd | Bet::SmallEven => (84, 7),
+            Bet::BigEven | Bet::SmallOdd => (92, 7),
+        }
+    }
+}
+
+/// Tier of a 秒秒彩 ticket whose only returns are 回本 refunds.
+pub const REFUND_TIER: i16 = 8;
+
+impl Serialize for Bet {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for Bet {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(deserializer)?;
+        Bet::parse(&name).ok_or_else(|| serde::de::Error::custom("unknown bet"))
+    }
+}
+
+/// Legacy 秒秒彩 pick (entries `{"picks": [...]}`, 2 beans per 注, a triple
+/// beats 大小单双). Only stored tickets bought before the 28 rules use it;
+/// purchases are refused. Remove with [`LEGACY_UNIT`] once the 30-day ticket
+/// retention has deleted every such ticket (after 2027-01-15).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pick {
@@ -159,7 +348,9 @@ pub enum Entry {
     Group3(Vec<u8>),
     /// 组六: every triple of the picks.
     Group6(Vec<u8>),
-    /// 秒秒彩: every pick is one 注.
+    /// 秒秒彩: every bet is one 注.
+    Bets(Vec<Bet>),
+    /// Legacy 秒秒彩 ticket: every pick is one 注 (stored tickets only).
     Picks(Vec<Pick>),
 }
 
@@ -281,14 +472,14 @@ impl Entry {
                 }
             }
             Game::Miaomiao => {
-                object_keys(value, &["picks"])?;
-                let mut picks = Vec::<Pick>::deserialize(&value["picks"]).map_err(|_| Invalid)?;
-                picks.sort_unstable();
-                picks.dedup();
-                if !(1..=Pick::COUNT).contains(&picks.len()) {
+                object_keys(value, &["bets"])?;
+                let mut bets = Vec::<Bet>::deserialize(&value["bets"]).map_err(|_| Invalid)?;
+                bets.sort_unstable();
+                bets.dedup();
+                if !(1..=Bet::COUNT).contains(&bets.len()) {
                     return Err(Invalid);
                 }
-                Entry::Picks(picks)
+                Entry::Bets(bets)
             }
             Game::Scratch => return Err(Invalid),
         };
@@ -298,9 +489,27 @@ impl Entry {
         Ok(entry)
     }
 
-    /// Re-reads a stored entry (written by [`Entry::to_value`]).
+    /// Re-reads a stored entry (written by [`Entry::to_value`]), including a
+    /// legacy 秒秒彩 ticket that purchases no longer accept.
     pub fn from_stored(game: Game, value: &Value) -> Option<Entry> {
+        if game == Game::Miaomiao && value.get("picks").is_some() {
+            object_keys(value, &["picks"]).ok()?;
+            let mut picks = Vec::<Pick>::deserialize(&value["picks"]).ok()?;
+            picks.sort_unstable();
+            picks.dedup();
+            return (1..=Pick::COUNT)
+                .contains(&picks.len())
+                .then_some(Entry::Picks(picks));
+        }
         Entry::parse(game, value).ok()
+    }
+
+    /// Beans per 注: the game's price, or a legacy ticket's.
+    pub fn unit(&self, game: Game) -> i64 {
+        match self {
+            Entry::Picks(_) => LEGACY_UNIT,
+            _ => game.unit(),
+        }
     }
 
     pub fn to_value(&self) -> Value {
@@ -313,6 +522,7 @@ impl Entry {
             Entry::Straight(sets) => json!({ "mode": "straight", "digits": sets }),
             Entry::Group3(digits) => json!({ "mode": "group3", "digits": digits }),
             Entry::Group6(digits) => json!({ "mode": "group6", "digits": digits }),
+            Entry::Bets(bets) => json!({ "bets": bets }),
             Entry::Picks(picks) => json!({ "picks": picks }),
         }
     }
@@ -331,6 +541,7 @@ impl Entry {
                 n * (n - 1)
             }
             Entry::Group6(digits) => choose(digits.len(), 3),
+            Entry::Bets(bets) => bets.len() as i64,
             Entry::Picks(picks) => picks.len() as i64,
         }
     }
@@ -350,6 +561,7 @@ impl Entry {
                 | Entry::Straight(_)
                 | Entry::Group3(_)
                 | Entry::Group6(_)
+                | Entry::Bets(_)
                 | Entry::Picks(_) => false,
             }
     }
@@ -371,6 +583,7 @@ impl Entry {
             | Entry::Straight(_)
             | Entry::Group3(_)
             | Entry::Group6(_)
+            | Entry::Bets(_)
             | Entry::Picks(_) => return Some(0),
         };
         top.checked_mul(multiplier)?
@@ -557,6 +770,36 @@ impl Entry {
                 let prize = if won { FC3D_GROUP6 } else { 0 };
                 (prize, i16::from(won))
             }
+            Entry::Bets(bets) => {
+                let digits = <[i16; 3]>::try_from(numbers).ok()?;
+                // The ticket's tier is that of its biggest win; refunds alone
+                // are [`REFUND_TIER`].
+                let (mut total, mut best, mut refunded) = (0i64, (0i64, 0i16), false);
+                for bet in bets {
+                    match bet.outcome(digits) {
+                        Outcome::Lose => {}
+                        Outcome::Refund => {
+                            total += MIAOMIAO_UNIT;
+                            refunded = true;
+                        }
+                        Outcome::Win => {
+                            let (prize, tier) = bet.prize();
+                            total += prize;
+                            if prize > best.0 {
+                                best = (prize, tier);
+                            }
+                        }
+                    }
+                }
+                let tier = if best.1 > 0 {
+                    best.1
+                } else if refunded {
+                    REFUND_TIER
+                } else {
+                    0
+                };
+                (total, tier)
+            }
             Entry::Picks(picks) => {
                 let digits = <[i16; 3]>::try_from(numbers).ok()?;
                 picks
@@ -724,7 +967,8 @@ impl Game {
     /// prize tier is a whole number of beans.
     pub fn unit(self) -> i64 {
         match self {
-            Game::Ssq | Game::Dlt | Game::Happy8 | Game::Fucai3d | Game::Miaomiao => 2,
+            Game::Ssq | Game::Dlt | Game::Happy8 | Game::Fucai3d => 2,
+            Game::Miaomiao => MIAOMIAO_UNIT,
             Game::Toto | Game::Marksix => 1,
             Game::Scratch => crate::scratch::COST,
         }
@@ -916,13 +1160,13 @@ impl PurchaseReceipt {
         let mut ids = std::collections::HashSet::new();
         let mut charged = 0i64;
         for ticket in &receipt.tickets {
-            let entry = Entry::parse(game, &ticket.entry).map_err(|_| "invalid receipt entry")?;
+            let entry = Entry::from_stored(game, &ticket.entry).ok_or("invalid receipt entry")?;
             if !receipt_uuid(&ticket.id)
                 || !ids.insert(&ticket.id)
                 || ticket.entry != entry.to_value()
                 || entry.stakes() != ticket.stakes
                 || !(1..=MAX_MULTIPLIER).contains(&ticket.multiplier)
-                || ticket.cost != ticket.stakes * ticket.multiplier * game.unit()
+                || ticket.cost != ticket.stakes * ticket.multiplier * entry.unit(game)
             {
                 return Err("invalid ticket in lottery purchase receipt".into());
             }
@@ -1096,7 +1340,7 @@ pub fn verify(value: &Value) -> Result<Value, String> {
         if !(opens_at_ms..plan.closes_at_ms).contains(&bought_at_ms) {
             return Err("ticket purchase time is outside the published sales window".into());
         }
-        let entry = Entry::parse(game, &ticket["entry"]).map_err(|_| "invalid ticket entry")?;
+        let entry = Entry::from_stored(game, &ticket["entry"]).ok_or("invalid ticket entry")?;
         if entry.to_value() != ticket["entry"] {
             return Err("ticket entry is not normalized".into());
         }
@@ -1106,7 +1350,7 @@ pub fn verify(value: &Value) -> Result<Value, String> {
             .ok_or("invalid ticket multiplier")?;
         let cost = entry
             .stakes()
-            .checked_mul(game.unit())
+            .checked_mul(entry.unit(game))
             .and_then(|n| n.checked_mul(multiplier))
             .ok_or("ticket cost overflow")?;
         if ticket["stakes"].as_i64() != Some(entry.stakes())

@@ -412,22 +412,29 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                         .ok_or("Missing lottery game")?,
                 )
                 .ok_or("Unknown lottery game")?;
-                let balance = terms["expected_balance"]
-                    .as_i64()
-                    .filter(|balance| *balance >= game.unit())
-                    .ok_or("Missing or invalid ALL-IN balance")?;
-                // A balance above the cap buys the capped number of stakes.
-                let copies = (balance / game.unit()).min(crate::lottery::MAX_ALL_IN_STAKES);
-                let groups = selections.len() as i64;
-                if groups != copies.min(crate::lottery::MAX_ALL_IN_GROUPS as i64) || groups == 0 {
-                    return Err("Invalid ALL-IN selection count".into());
-                }
+                // One purchase is priced at one unit: a legacy 秒秒彩 entry
+                // never shares an ALL-IN with a current one.
+                let mut unit = None;
                 for selection in selections {
-                    let entry = crate::lottery::Entry::parse(game, selection)
-                        .map_err(|_| "Invalid saved ALL-IN entry")?;
+                    let entry = crate::lottery::Entry::from_stored(game, selection)
+                        .ok_or("Invalid saved ALL-IN entry")?;
                     if entry.stakes() != 1 || entry.to_value() != *selection {
                         return Err("ALL-IN requires normalized basic selections".into());
                     }
+                    if *unit.get_or_insert(entry.unit(game)) != entry.unit(game) {
+                        return Err("ALL-IN selections are priced at different units".into());
+                    }
+                }
+                let unit = unit.unwrap_or_else(|| game.unit());
+                let balance = terms["expected_balance"]
+                    .as_i64()
+                    .filter(|balance| *balance >= unit)
+                    .ok_or("Missing or invalid ALL-IN balance")?;
+                // A balance above the cap buys the capped number of stakes.
+                let copies = (balance / unit).min(crate::lottery::MAX_ALL_IN_STAKES);
+                let groups = selections.len() as i64;
+                if groups != copies.min(crate::lottery::MAX_ALL_IN_GROUPS as i64) || groups == 0 {
+                    return Err("Invalid ALL-IN selection count".into());
                 }
                 let base = copies / groups;
                 let remainder = copies % groups;

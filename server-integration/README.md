@@ -93,7 +93,7 @@ an individual result or identify the binary running online.
 | Game / 游戏 | Server source / 服务端源码 |
 | --- | --- |
 | Baccarat / 百家乐 | [Rules](baccarat/rules.rs): eight-deck shuffle, burn, refill threshold, drawing tableau, hand result and payouts |
-| Roulette / 俄罗斯转盘 | [Rules](../draw-games/verifier/src/roulette.rs): uniform pocket draw and payouts |
+| Roulette / 轮盘 | [Rules](../draw-games/verifier/src/roulette.rs): uniform pocket draw and payouts |
 | Slots / 老虎机 | [Rules](../draw-games/verifier/src/slots.rs): reel draws, paytable and jackpot |
 | Fruit Machine / 水果机 | [Rules](../draw-games/verifier/src/fruit.rs): weighted stops, bonus lights, double and payouts |
 | Claw Machine / 抓娃娃 | [Rules](../draw-games/verifier/src/claw.rs): catch radius, catch chance and prizes |

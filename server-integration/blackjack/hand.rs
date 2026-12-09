@@ -361,16 +361,21 @@ impl Hand {
         self.settle_if_done();
         Ok(())
     }
+    /// Standard dealer play, the same for the house and a player banker: no
+    /// choice, draw to 16 and stand on all 17s. The dealer draws only while a
+    /// hand is still undecided, i.e. neither bust nor an opening blackjack.
     fn settle_if_done(&mut self) {
         if self.bidding.is_some() || self.turn().is_some() {
             return;
         }
-        if self
-            .players
-            .iter()
-            .flat_map(Player::hands)
-            .any(|p| score(&p.cards) <= 21)
-        {
+        let undecided = self.players.iter().any(|p| {
+            let original = p.second.is_none();
+            p.hands().any(|h| {
+                let n = score(&h.cards);
+                n < 21 || (n == 21 && !(original && h.cards.len() == 2))
+            })
+        });
+        if undecided {
             while score(&self.dealer) < 17 {
                 let Some(c) = self.deck.pop() else { break };
                 self.dealer.push(c);

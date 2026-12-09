@@ -290,6 +290,16 @@ impl BettingRound {
         self.player_can_raise(self.current)
     }
 
+    /// Raise rights for a seated player at the current price (also used for pre-actions).
+    pub fn can_raise_at_current_price(&self, player: PlayerId) -> bool {
+        !self.done
+            && self
+                .players
+                .iter()
+                .position(|p| p.player_id == player)
+                .is_some_and(|i| self.player_can_raise(i))
+    }
+
     /// Whether `idx` may make an aggressive wager in the current state.
     ///
     /// Raise rights alone are insufficient: poker has no meaningful wager when

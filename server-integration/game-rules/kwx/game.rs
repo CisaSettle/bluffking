@@ -521,16 +521,19 @@ impl Game {
             // only on a draw; a winner never passes their own accepted Hu.
             if let Some(score) = score {
                 let win_ready = if self.seats[seat].ready { 2 } else { 1 };
+                // 包赔: discarding into a ready (亮倒) hand pays every share a
+                // self-draw would have collected — one per other active seat
+                // (2 at a three-seat table, 1 heads-up).
+                let bao = if from.is_some() && self.seats[seat].ready {
+                    (0..3).filter(|&s| s != seat && self.active[s]).count() as i64
+                } else {
+                    1
+                };
                 for loser in 0..3 {
                     if loser == seat || !self.active[loser] || from.is_some_and(|f| f != loser) {
                         continue;
                     }
                     let lose_ready = if self.seats[loser].ready { 2 } else { 1 };
-                    let bao = if from.is_some() && self.seats[seat].ready {
-                        2
-                    } else {
-                        1
-                    };
                     self.pay(
                         loser,
                         seat,
