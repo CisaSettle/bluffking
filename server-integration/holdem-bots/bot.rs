@@ -26,6 +26,7 @@ mod multiway_exploit;
 mod multiway_river_model;
 pub(crate) mod postflop_work;
 mod preflop_blueprint;
+pub mod river_bluffs;
 pub(crate) mod river_model;
 mod shark;
 mod terminal;
@@ -805,6 +806,11 @@ pub struct OpponentStats {
     /// live players. Each bit is one recently faced bet (fold or continue).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     river_half_pot_folds: Option<[ShoveRead; 8]>,
+    /// What this player tabled after the river's last wager increase was
+    /// called, by its size class: each bit one showdown, set for a bluff
+    /// ([`river_bluffs`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) river_wager_bluffs: Option<[ShoveRead; 3]>,
     /// The user whose cross-table profile is already folded into these reads
     /// (`bot::opponent_memory`). `None` until it loads; a different occupant
     /// never inherits it. Internal only: never sent to clients.
@@ -848,6 +854,10 @@ impl OpponentStats {
                 (first, last) => last.or(first),
             },
             river_half_pot_folds: match (earlier.river_half_pot_folds, self.river_half_pot_folds) {
+                (Some(first), Some(last)) => Some(std::array::from_fn(|i| first[i].then(last[i]))),
+                (first, last) => last.or(first),
+            },
+            river_wager_bluffs: match (earlier.river_wager_bluffs, self.river_wager_bluffs) {
                 (Some(first), Some(last)) => Some(std::array::from_fn(|i| first[i].then(last[i]))),
                 (first, last) => last.or(first),
             },
@@ -1062,7 +1072,10 @@ pub(crate) fn table_decision_with_postflop(
         (action, "mushroom_shove")
     } else if let Some(choice) = shark_baseline(ctx, opponents) {
         choice
-    } else if let Some(choice) = postflop.and_then(|policy| policy.decision(ctx.rng, opponents)) {
+    } else if let Some(choice) = postflop
+        .and_then(|policy| policy.decision(ctx.rng, opponents))
+        .filter(|(action, _)| !read_overrules_fold(ctx, action))
+    {
         choice
     } else {
         let proposed = match (ctx.persona, opponents) {
@@ -1087,6 +1100,19 @@ pub(crate) fn table_decision_with_postflop(
     let (action, source) =
         multiway_exploit::adjust(ctx, opponents, &action).unwrap_or((action, source));
     (enforce_raise_right(ctx, action), evidence, source)
+}
+
+/// The solved heads-up models price a wager against authored ranges and never
+/// see the online read of the bettor. When this player's line has kept taking
+/// pots uncontested (positive personal pressure; prod 2026-12-06: one player's
+/// turn overbets stood at +0.43 while the solved turn kept folding pairs to
+/// them), a solved fold is decided again by the range policy, whose defence
+/// share and river floor widen with that read.
+fn read_overrules_fold(ctx: &DecisionContext<'_>, action: &PlayerAction) -> bool {
+    *action == PlayerAction::Fold
+        && ctx.persona == BotPersona::Shark
+        && ctx.to_call.0 > 0
+        && ctx.line_pressure > 0.0
 }
 
 fn shark_baseline(

@@ -206,6 +206,15 @@ fn call_edge(ctx: &DecisionContext<'_>, live: &[&SeatPublic], call: u32) -> Opti
         unmodelled,
     } = call_field(ctx, live, call)?;
     let (win, share) = showdown(ctx, &in_pot, aggressor, None)?;
+    // Heads-up on the river against a player whose called wagers of this
+    // size keep showing bluffs: the polar range of that read.
+    let (win, share) = match (in_pot.as_slice(), aggressor) {
+        ([only], Some(seat)) if only.seat == seat && unmodelled == 0 => {
+            let polar = river_bluffs::share(ctx, seat, share);
+            (win + (polar - share), polar)
+        }
+        _ => (win, share),
+    };
     let street = street_index(ctx.street);
     let behind = f64::from(ctx.stack_chips.saturating_sub(call));
     let closed = street == 3 || behind <= 0.0 || live.iter().all(|s| s.all_in);

@@ -3,7 +3,10 @@
 use super::*;
 
 pub(super) fn decide_preflop(ctx: &mut DecisionContext<'_>) -> PlayerAction {
-    let action = decide_preflop_chart(ctx);
+    let action = match super::preflop_blueprint::hu_nearest(ctx) {
+        Some(action) => action,
+        None => decide_preflop_chart(ctx),
+    };
     defend_cheap_preflop_price(ctx, action)
 }
 

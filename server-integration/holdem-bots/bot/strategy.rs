@@ -526,13 +526,15 @@ fn own_call_cutoffs(
 }
 
 /// Enumerate <=990 legal river holdings, including card removal and ties.
-/// Heads-up/full calls only: no multiway independence or side-pot shortcuts.
+/// Heads-up only: no multiway independence or side-pot shortcuts. A call
+/// for less than the wager is priced by its caller (the excess goes back).
+/// A player whose called river wagers keep showing bluffs gets the polar
+/// range of that read ([`super::river_bluffs`]).
 pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
     if ctx.persona != BotPersona::Shark
         || ctx.street != Street::River
         || ctx.board.count() != 5
         || ctx.to_call.0 == 0
-        || ctx.to_call.0 > ctx.stack_chips
         || ctx.table.live_opponents(ctx.seat) != Some(1)
     {
         return None;
@@ -610,10 +612,11 @@ pub(super) fn shark_river_equity(ctx: &DecisionContext<'_>) -> Option<f64> {
     let wins = 0.999 * wins + floor * broad_wins;
     let line = (total > 0.0).then(|| (wins / total).clamp(0.0, 1.0))?;
     let mix = super::adapt::river_bluff_mix(ctx.line_pressure);
-    if mix > 0.0 && prior_sum > 0.0 {
+    let line = if mix > 0.0 && prior_sum > 0.0 {
         let reached = (prior_wins / prior_sum).clamp(0.0, 1.0);
-        Some(line + mix * (reached - line).max(0.0))
+        line + mix * (reached - line).max(0.0)
     } else {
-        Some(line)
-    }
+        line
+    };
+    Some(super::river_bluffs::share(ctx, villain.seat, line))
 }

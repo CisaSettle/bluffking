@@ -120,6 +120,9 @@ pub(super) fn decide_shark(
         if action == PlayerAction::Fold && !squid && !overbet && river_min_defence_calls(ctx) {
             return call_or_all_in(ctx);
         }
+        if action == PlayerAction::Fold && super::river_bluffs::bluffs_pay(ctx) {
+            return call_or_all_in(ctx);
+        }
         return action;
     }
     if let Some(action) = defend_limp_reraise(ctx, model, evidence) {

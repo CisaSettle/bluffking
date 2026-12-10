@@ -65,6 +65,8 @@ pub struct SquidRead {
     pub open_pressure: f64,
     /// How often the player opens the betting in each postflop spot.
     pub opening: OpeningReads,
+    /// What the player's called river wagers tabled ([`super::river_bluffs`]).
+    pub river_bluffs: Option<[ShoveRead; 3]>,
 }
 
 /// Prior preflop width before enough public VPIP evidence exists.
@@ -85,6 +87,7 @@ impl SquidRead {
             folds: [FOLD_PRIOR; 3],
             open_pressure: 0.0,
             opening: OpeningReads::default(),
+            river_bluffs: None,
         }
     }
 
@@ -157,6 +160,7 @@ impl SquidRead {
             open_pressure: 0.0,
             width: smooth(stats.vpip_hands, stats.hands, DEFAULT_WIDTH, 0.05),
             opening: stats.opening_bets,
+            river_bluffs: stats.river_wager_bluffs,
             aggression: smooth(
                 stats.aggressive_actions,
                 stats.postflop_actions,

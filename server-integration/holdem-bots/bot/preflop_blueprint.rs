@@ -3,7 +3,8 @@
 //! See scripts/export-shark-preflop.rs for the game and its best-response check.
 
 use super::{
-    call_or_all_in, hand_class, Chips, DecisionContext, PlayerAction, PublicAction, Street,
+    call_or_all_in, emit_raise, hand_class, hand_rank_169, BotPersona, Chips, DecisionContext,
+    PlayerAction, PublicAction, Street,
 };
 use flate2::read::GzDecoder;
 use rand::Rng;
@@ -376,6 +377,143 @@ pub(super) fn decision_with_opponents(
         play.action(ctx, unit, original[node.actor]),
         "gtopen_preflop",
     ))
+}
+
+/// Raise-to sizes beyond this multiple of the solved edge they map onto are
+/// oversized: only a re-raise or a correctly priced call continues.
+const OVERSIZED: f64 = 1.5;
+
+/// Heads-up Shark play away from the exact solved trees: stacks between the
+/// solved depths, antes, odd raise sizes and tables with side rules. The
+/// six-max charts those spots used to fall to folded half of all buttons and
+/// re-raised a third of big blinds at four times the open, then gave up to a
+/// fourth bet (prod 2026-12-01..09: -99 bb/100 heads-up over 1,932 hands).
+/// Uses the solved policy of the nearest depth, maps each wager to the nearest
+/// solved size and scales the answer to the wager actually faced.
+pub(super) fn hu_nearest(ctx: &mut DecisionContext<'_>) -> Option<PlayerAction> {
+    let seats = ctx.table.seats;
+    if ctx.persona != BotPersona::Shark
+        || ctx.street != Street::Preflop
+        || ctx.board.count() != 0
+        || ctx.has_straddle
+        || seats.len() != 2
+        || ctx.big_blind < 2
+        || ctx.sb_seat == ctx.bb_seat
+        || (ctx.seat != ctx.sb_seat && ctx.seat != ctx.bb_seat)
+    {
+        return None;
+    }
+    let hero = seats.iter().find(|s| s.seat == ctx.seat)?;
+    let villain = seats.iter().find(|s| s.seat != ctx.seat)?;
+    if hero.folded
+        || hero.all_in
+        || villain.folded
+        || villain.all_in
+        || hero.stack != ctx.stack_chips
+    {
+        return None;
+    }
+    let half = f64::from(ctx.big_blind) / 2.0;
+    let own = hero.stack.saturating_add(hero.committed_this_street);
+    let effective = own.min(villain.stack.saturating_add(villain.committed_this_street));
+    let units = f64::from(effective) / half;
+    if units < 12.0 {
+        return None;
+    }
+    let mut depth = (((units / 2.0).round() as u16).saturating_mul(2)).clamp(20, 400);
+    let policy = loop {
+        if let Some(policy) = policy_for(&[u32::from(depth); 2], 1) {
+            break policy;
+        }
+        depth = depth.checked_sub(2).filter(|d| *d >= 20)?;
+    };
+    let mut node = &policy.nodes[policy.root];
+    let mut excess = 1.0;
+    for fact in ctx.public_history?.iter() {
+        let actor = if node.actor == 0 {
+            ctx.sb_seat
+        } else {
+            ctx.bb_seat
+        };
+        if fact.street != Street::Preflop || fact.seat != actor {
+            return None;
+        }
+        let play = if fact.increased_bet {
+            let to = f64::from(fact.committed_to) / half;
+            let (play, solved) = nearest_raise(node, to, depth)?;
+            excess = to / f64::from(solved);
+            play
+        } else {
+            excess = 1.0;
+            match fact.action {
+                PlayerAction::Fold => return None,
+                PlayerAction::Check => Move::Check,
+                _ => Move::Call,
+            }
+        };
+        let edge = node.edges.iter().find(|e| e.play == play)?;
+        node = &policy.nodes[edge.next?];
+    }
+    let hero_actor = usize::from(ctx.seat != ctx.sb_seat);
+    let (high, low, suited) = hand_class(ctx.hole);
+    let (row, col) = if suited { (high, low) } else { (low, high) };
+    let class = row as usize * 13 + col as usize;
+    if node.actor != hero_actor || node.reach[class] < MIN_HAND_REACH {
+        return None;
+    }
+    let bet = f64::from(*node.posted.iter().max()?);
+    Some(match node.sample(class, ctx.rng.gen::<f64>()) {
+        Move::Fold if ctx.to_call.0 == 0 => PlayerAction::Check,
+        Move::Fold => PlayerAction::Fold,
+        Move::Check => call_or_all_in(ctx),
+        Move::Call => {
+            let price = f64::from(ctx.to_call.0)
+                / (f64::from(ctx.pot.0) + f64::from(ctx.to_call.0)).max(1.0);
+            // The solved call answers a smaller wager. As the real one grows
+            // past it and its price worsens, only the better part of that
+            // calling range continues, down to its top seventh.
+            let priced = 1.0 - (price - 0.36) / 0.12;
+            let kept = priced.min((OVERSIZED / excess).powi(2)).clamp(0.15, 1.0);
+            if excess > OVERSIZED && f64::from(hand_rank_169(ctx.hole)) >= 169.0 * kept {
+                PlayerAction::Fold
+            } else {
+                call_or_all_in(ctx)
+            }
+        }
+        Move::Raise(to) if to >= depth => PlayerAction::AllIn,
+        Move::Raise(to) => {
+            let target = (f64::from(to) / bet * f64::from(ctx.current_bet.0)).round() as u32;
+            // A scaled answer to an oversized wager must not become a stack-off
+            // the solved game never chose with this holding.
+            if u64::from(target) * 2 > u64::from(own) {
+                call_or_all_in(ctx)
+            } else {
+                emit_raise(ctx, target)
+            }
+        }
+    })
+}
+
+/// The solved raise nearest to a raise-to of `to` half-blinds, with the size
+/// it stands for: the all-in edge for a wager of most of the stack, else the
+/// closest sized edge by ratio.
+fn nearest_raise(node: &Node, to: f64, depth: u16) -> Option<(Move, u16)> {
+    let jam = node.edges.iter().any(|e| e.play == Move::Raise(depth));
+    if jam && to >= 0.6 * f64::from(depth) {
+        return Some((Move::Raise(depth), depth));
+    }
+    node.edges
+        .iter()
+        .filter_map(|e| match e.play {
+            Move::Raise(size) if size < depth => Some(size),
+            _ => None,
+        })
+        .min_by(|a, b| {
+            let distance = |size: &u16| (f64::from(*size) / to).ln().abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .map(|size| (Move::Raise(size), size))
+        .or_else(|| jam.then_some((Move::Raise(depth), depth)))
 }
 
 impl Move {

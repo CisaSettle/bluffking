@@ -1230,8 +1230,11 @@ pub(super) fn decide_postflop_vs_bet(
         // Fold EV is zero; call EV is equity*(pot+call+token)-call: a call
         // that wins also takes the pot's side value.
         let token = token_value(ctx);
-        let price = f64::from(ctx.to_call.0)
-            / (f64::from(ctx.pot.0) + f64::from(ctx.to_call.0) + token).max(1.0);
+        // A short stack calls only what it covers; the rest of the wager
+        // goes back to the bettor and was never in the pot it can win.
+        let call = ctx.to_call.0.min(ctx.stack_chips);
+        let pot = ctx.pot.0.saturating_sub(ctx.to_call.0 - call);
+        let price = f64::from(call) / (f64::from(pot) + f64::from(call) + token).max(1.0);
         // A narrow indifference band mixes only near-equal decisions under
         // our model.
         let adapted = adapt::equity(equity, ctx.line_pressure);
