@@ -182,37 +182,71 @@ fn range_width(ctx: &DecisionContext<'_>, model: &OpponentModel<'_>, seat: &Seat
 /// line: the model's own uncertainty, not a read.
 const MODEL_DOUBT: f64 = 0.10;
 
-/// Range floor for an opponent whose last action was a river all-in, as shares
-/// of the whole range by hand strength on the final board: below the median
-/// combo, and between the median and the 85th percentile. Measured on 301 prod
-/// human river shoves against bots (2026-11-08..12): 27% below the median,
-/// 37% in between, 36% above. Without it the compounded street-by-street
-/// narrowing read a river shove as near-nuts, and bots folded 72% against
-/// below-median shoves where 60% breaks even, paying every river bluff.
-const RIVER_SHOVE_AIR: f64 = 0.27;
-const RIVER_SHOVE_MID: f64 = 0.37;
+/// Range floor for an opponent whose last action was an all-in on the current
+/// street, as shares of the whole range by made-hand strength on the current
+/// board: below the median combo (`air`), and between the median and the 85th
+/// percentile (`mid`). `draws` is the part of each of those two bands that
+/// holds a strong draw (eight or more outs); a band without such combos gives
+/// its whole share to the rest.
+struct ShoveFloor {
+    air: f64,
+    mid: f64,
+    draws: [f64; 2],
+    /// Larger wagers lean on the betting line instead of the pooled floor.
+    size_discount: bool,
+}
 
-/// Population river-shove bands are priors, not a permanent bluff quota for
+/// Measured on 301 prod human river shoves against bots (2026-11-08..12): 27%
+/// below the median, 37% in between, 36% above. Without it the compounded
+/// street-by-street narrowing read a river shove as near-nuts, and bots folded
+/// 72% against below-median shoves where 60% breaks even, paying every river
+/// bluff.
+const RIVER_SHOVE: ShoveFloor = ShoveFloor {
+    air: 0.27,
+    mid: 0.37,
+    draws: [0.0; 2],
+    size_discount: true,
+};
+
+/// Measured on 579 prod human turn shoves that left a bot heads-up
+/// (2026-12-01..09): 35% below the median (28% of them strong draws), 37% in
+/// between (23% draws), 28% above, with no trend across shove sizes from a
+/// third of the pot to five pots, and the same split in both halves of the
+/// sample. The flop narrowing plus a top-quarter shove read had the Shark
+/// fold 75% of the time to turn shoves of 0.75 pot or more, giving up hands
+/// with 49% equity against the shover's actual cards where 36% broke even.
+const TURN_SHOVE: ShoveFloor = ShoveFloor {
+    air: 0.35,
+    mid: 0.37,
+    draws: [0.28, 0.23],
+    size_discount: false,
+};
+
+/// Population shove bands are priors, not a permanent bluff quota for
 /// every player. A value-heavy line can reduce the weak/middle mass to the
 /// model's uncertainty floor; repeated uncontested wins can raise it to 85%.
 /// These are bounded strategy adjustments, not calibrated card frequencies.
-fn river_shove_bands(pressure: f64, pot_fraction: f64) -> (f64, f64) {
+fn shove_bands(floor: &ShoveFloor, pressure: f64, pot_fraction: f64) -> (f64, f64) {
     let pressure = if pressure.is_finite() {
         pressure.clamp(-1.0, 1.0)
     } else {
         0.0
     };
-    // The pooled sample anchors small shoves. As the wager grows, the
+    // The pooled river sample anchors small shoves. As the wager grows, the
     // betting line must carry more weight than an unconditional floor.
-    let size_discount = (2.0 * pot_fraction).max(1.0).powf(-1.5);
-    let prior = (RIVER_SHOVE_AIR + RIVER_SHOVE_MID) * size_discount;
+    let size_discount = if floor.size_discount {
+        (2.0 * pot_fraction).max(1.0).powf(-1.5)
+    } else {
+        1.0
+    };
+    let prior = (floor.air + floor.mid) * size_discount;
     let weak = if pressure < 0.0 {
         prior + pressure * (prior - MODEL_DOUBT.min(prior * 0.5))
     } else {
         prior + pressure * 0.5 * (0.85 - prior)
     };
-    let scale = weak / (RIVER_SHOVE_AIR + RIVER_SHOVE_MID);
-    (RIVER_SHOVE_AIR * scale, RIVER_SHOVE_MID * scale)
+    let scale = weak / (floor.air + floor.mid);
+    (floor.air * scale, floor.mid * scale)
 }
 
 /// Reconstruct the folder's likelihood through its last action before applying
@@ -339,11 +373,17 @@ fn pools(
             let facing_wager = history.iter().rposition(|a| {
                 a.street == ctx.street && Some(a.seat) == ctx.last_aggressor_seat && a.increased_bet
             });
-            let river_shove = seat.all_in
-                && ctx.street == Street::River
-                && last.is_some_and(|i| {
-                    history[i].increased_bet && history[i].street == Street::River
-                });
+            // A turn shove takes its floor only when it leaves this player
+            // heads-up with the shover; multiway pots keep the narrowed range.
+            let shoved_now = seat.all_in
+                && last
+                    .is_some_and(|i| history[i].increased_bet && history[i].street == ctx.street);
+            let shove_floor = match ctx.street {
+                _ if !shoved_now => None,
+                Street::River => Some(&RIVER_SHOVE),
+                Street::Turn if ctx.table.live_opponents(ctx.seat) == Some(1) => Some(&TURN_SHOVE),
+                _ => None,
+            };
             for (index, a) in history
                 .iter()
                 .enumerate()
@@ -405,7 +445,7 @@ fn pools(
             // always judged against some bluffs; it cannot justify a call at
             // a real price by itself.
             let total: f64 = weights.iter().sum();
-            if river_shove && total > 0.0 {
+            if let Some(floor) = shove_floor.filter(|_| total > 0.0) {
                 let be = engine::eval::board_eval(ctx.board);
                 let ranks: Vec<_> = combos
                     .iter()
@@ -419,15 +459,24 @@ fn pools(
                     usize::from(below >= 0.5) + usize::from(below >= 0.85)
                 };
                 let bands: Vec<_> = ranks.iter().map(band).collect();
-                let count = |b| {
+                let drawing: Vec<bool> = combos
+                    .iter()
+                    .zip(&bands)
+                    .map(|(h, &b)| {
+                        b < 2 && floor.draws[b] > 0.0 && draw_strength(*h, ctx.board) >= 8
+                    })
+                    .collect();
+                let count = |b, draw| {
                     bands
                         .iter()
+                        .zip(&drawing)
                         .enumerate()
-                        .filter(|(_, &x)| x == b)
+                        .filter(|(_, (&x, &d))| x == b && d == draw)
                         .map(|(i, _)| prior_at(i))
                         .sum::<f64>()
                 };
-                let (air, mid) = (count(0), count(1));
+                let mass = [0, 1].map(|b| [count(b, false), count(b, true)]);
+                let (air, mid) = (mass[0][0] + mass[0][1], mass[1][0] + mass[1][1]);
                 // Only the current aggressor owns this line pressure. Other
                 // all-in seats keep their own prior, including earlier shoves.
                 let pressure = if ctx.last_aggressor_seat == Some(seat.seat) {
@@ -435,7 +484,7 @@ fn pools(
                 } else {
                     0.0
                 };
-                let shove = &history[last.expect("river shove has a last wager")];
+                let shove = &history[last.expect("a shove has a last wager")];
                 let raise = shove.amount.saturating_sub(shove.to_call_before);
                 let effective = if Some(seat.seat) == ctx.last_aggressor_seat
                     && ctx.table.live_opponents(ctx.seat) == Some(1)
@@ -446,14 +495,34 @@ fn pools(
                 };
                 let pot = u64::from(shove.pot_before) + u64::from(shove.to_call_before);
                 let (air_share, mid_share) =
-                    river_shove_bands(pressure, f64::from(effective) / pot.max(1) as f64);
+                    shove_bands(floor, pressure, f64::from(effective) / pot.max(1) as f64);
                 let strong = 1.0
                     - if air > 0.0 { air_share } else { 0.0 }
                     - if mid > 0.0 { mid_share } else { 0.0 };
-                for (i, (w, b)) in weights.iter_mut().zip(&bands).enumerate() {
+                // Within a band, the measured draw part goes to its strong
+                // draws; a band with only one kind gives that kind everything.
+                let part = |b: usize, draw: bool| {
+                    let [plain, drawn] = mass[b];
+                    let d = if plain <= 0.0 {
+                        1.0
+                    } else if drawn <= 0.0 {
+                        0.0
+                    } else {
+                        floor.draws[b]
+                    };
+                    let (share, group) = if draw { (d, drawn) } else { (1.0 - d, plain) };
+                    if group > 0.0 {
+                        share / group
+                    } else {
+                        0.0
+                    }
+                };
+                for (i, ((w, &b), &draw)) in
+                    weights.iter_mut().zip(&bands).zip(&drawing).enumerate()
+                {
                     let floor = match b {
-                        0 if air > 0.0 => air_share / air,
-                        1 if mid > 0.0 => mid_share / mid,
+                        0 if air > 0.0 => air_share * part(0, draw),
+                        1 if mid > 0.0 => mid_share * part(1, draw),
                         _ => 0.0,
                     };
                     *w = strong * *w / total + floor * prior_at(i);

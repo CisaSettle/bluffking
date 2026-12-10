@@ -129,7 +129,7 @@ impl Hand {
     ) -> Result<Self, &'static str> {
         let number_only = cfg.rules.number_only;
         if !engine::deck_valid(&deck, cfg.rules.deck_size(), |c| {
-            c.valid() && !(number_only && c.rank > 10)
+            c.valid() && !(number_only && c.rank >= 10)
         }) {
             return Err("invalid_hand");
         }

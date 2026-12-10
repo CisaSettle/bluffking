@@ -2,9 +2,10 @@
 //! consecutive cards per ascending seat, NOT Hold'em's two rounds and board.
 //! Default dealing uses the shared player commit/reveal exchange.
 //! Only completed hands can be opened, never the master.
-//! 纯数字 rooms (`niuniu-number-v1`) deal the same 52-card final deck in order,
-//! skipping J/Q/K; the proof opens every position up to the last dealt card,
-//! so the skipped cards are shown to be face cards.
+//! 纯数字 rooms (`niuniu-number-v2`) deal the same 52-card final deck in order,
+//! skipping 10/J/Q/K; the proof opens every position up to the last dealt
+//! card, so the skipped cards are shown to be 10s and face cards. Hands
+//! already stored as `niuniu-number-v1` skipped only J/Q/K and still prove so.
 
 use super::rules::Card;
 use mental_poker::pf2;
@@ -13,7 +14,9 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 pub const LAYOUT: &str = "niuniu-five-v1";
-pub const NUMBER_LAYOUT: &str = "niuniu-number-v1";
+pub const NUMBER_LAYOUT: &str = "niuniu-number-v2";
+/// Stored 纯数字 hands from before 10 left the deck: only J/Q/K were skipped.
+pub const NUMBER_V1_LAYOUT: &str = "niuniu-number-v1";
 
 /// Checkpoint and private database column only. Never serialize into a view.
 #[derive(Clone, Serialize, Deserialize)]
@@ -26,6 +29,9 @@ pub struct Secret {
     /// 纯数字: J/Q/K positions are skipped when dealing.
     #[serde(default)]
     number_only: bool,
+    /// 纯数字 also skips 10s. Absent only on stored `niuniu-number-v1` hands.
+    #[serde(default)]
+    no_ten: bool,
 }
 impl std::fmt::Debug for Secret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -40,10 +46,10 @@ impl Secret {
     }
 
     pub fn layout(&self) -> &'static str {
-        if self.number_only {
-            NUMBER_LAYOUT
-        } else {
-            LAYOUT
+        match (self.number_only, self.no_ten) {
+            (false, _) => LAYOUT,
+            (true, true) => NUMBER_LAYOUT,
+            (true, false) => NUMBER_V1_LAYOUT,
         }
     }
 
@@ -61,16 +67,16 @@ pub(crate) fn card(id: u8) -> Card {
     }
 }
 
-/// pf2 ids 36..47 are J, Q and K.
-fn face(id: u8) -> bool {
-    (36..48).contains(&id)
+/// pf2 ids 32..47 are 10, J, Q and K; 36..47 alone are J, Q and K.
+fn skipped(id: u8, no_ten: bool) -> bool {
+    (if no_ten { 32 } else { 36 }..48).contains(&id)
 }
 
 /// Final-deck positions that are dealt, in deal order: all of them, or with
-/// 纯数字 only those that are not J/Q/K.
-fn dealt_positions(ids: &[u8], number_only: bool) -> Vec<usize> {
+/// 纯数字 only A–9 (A–10 on stored `niuniu-number-v1` hands).
+fn dealt_positions(ids: &[u8], number_only: bool, no_ten: bool) -> Vec<usize> {
     (0..ids.len())
-        .filter(|p| !(number_only && face(ids[*p])))
+        .filter(|p| !(number_only && skipped(ids[*p], no_ten)))
         .collect()
 }
 
@@ -94,7 +100,7 @@ pub fn deal(
         return Err("commit_mismatch");
     }
     let ids = locked.final_card_ids(&stored.inputs.client_seeds);
-    let deck = dealt_positions(&ids, number_only)
+    let deck = dealt_positions(&ids, number_only, true)
         .into_iter()
         .map(|p| card(ids[p]))
         .collect();
@@ -106,6 +112,7 @@ pub fn deal(
             seats: stored.dealt_seats.clone(),
             exchange: stored.clone(),
             number_only,
+            no_ten: true,
         },
         deck,
     ))
@@ -129,7 +136,7 @@ pub(super) fn build_proof(
     }
     let seeds = &secret.exchange.inputs.client_seeds;
     let ids = locked.final_card_ids(seeds);
-    let dealt = dealt_positions(&ids, secret.number_only);
+    let dealt = dealt_positions(&ids, secret.number_only, secret.no_ten);
     let dealt = dealt
         .get(..secret.seats.len() * 5)
         .ok_or("invalid_proof_roster")?;
@@ -163,7 +170,7 @@ pub(super) fn build_proof(
         }
     }
     // All participants show at Niuniu completion. Undealt positions never open,
-    // except 纯数字's skipped J/Q/K before the last dealt card.
+    // except 纯数字's skipped 10/J/Q/K before the last dealt card.
     let positions: Vec<usize> = (0..=dealt[dealt.len() - 1]).collect();
     locked
         .bundle(
