@@ -19,6 +19,14 @@ English · [中文](#中文)
 > [!NOTE]
 > **This is the open-source subset of [BluffKing](https://bluffking.ai)** — a fair, **no-real-money** game center funded by memberships, offering Texas Hold'em alongside mahjong, card, board, dice and casual games on the web, Telegram, iOS and Android. These crates are the poker **engine**, the **verifiable ("mental poker") dealing**, and the **postflop CFR solver** behind its Texas Hold'em tables and public poker tools; the game server (except [the Hold’em bot strategy](server-integration/holdem-bots/), its sealed dealer, published as [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs), its Zha Jin Hua dealer in [`server-integration/zjh/`](server-integration/zjh), plus [server game outcome rules](server-integration/#game-outcome-source) and the draw proof verifier in [`draw-games/`](draw-games)), web/mobile clients, and website stay closed-source. Running at **[bluffking.ai](https://bluffking.ai)**, which offers this repo as the AGPL §13 Corresponding Source for the solver it serves. Its real server-blind cryptography (`crypto_real`) is **live in production for opt-in all-human "engine-blind" tables** with player-held shares. See the historical cross-vendor review and the current limits in the audit notes below.
 
+### Play in the browser
+
+The games built on this code run free in a phone or desktop browser, with no download and no real money:
+
+- **Texas Hold'em**: <https://app.bluffking.ai/games/poker> ([about](https://bluffking.ai/en/product/poker/)). Practise against AI without registering; a free account opens public tables with real players and 2–9 seat friend tables where AI can fill empty seats.
+- **Zha Jin Hua (炸金花, Chinese three-card poker)**: <https://app.bluffking.ai/games/zjh> ([about](https://bluffking.ai/en/product/zjh/)). AI practice without registering; public tables and 2–10 player friend rooms with a free account.
+- **Niu Niu (牛牛, Bull Bull)**: <https://app.bluffking.ai/games/niuniu> ([about](https://bluffking.ai/en/product/niuniu/)). AI practice without registering; public tables and 2–6 player friend rooms with a free account.
+
 ### What's here
 
 | Crate | What it is |
@@ -104,6 +112,14 @@ section) and [`SECURITY.md`](SECURITY.md).
 
 > [!NOTE]
 > **这是 [BluffKing](https://bluffking.ai) 的开源子集** —— BluffKing 是一个**不涉及真钱**、靠会员服务盈利的公平游戏中心,提供德州扑克以及麻将、棋牌、骰子与休闲游戏(网页、Telegram、iOS 与 Android)。这些 crate 是其德州扑克牌桌与公开扑克工具背后的扑克 **引擎**、**可验证("mental poker")发牌** 与 **翻后 CFR 求解器**;游戏服务器(其中的[德州扑克 AI 策略](server-integration/holdem-bots/)及密封发牌进程除外,已作为 [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs) 公开,炸金花发牌见 [`server-integration/zjh/`](server-integration/zjh),[服务端开奖核心](server-integration/#game-outcome-source)及 [`draw-games/`](draw-games) 的开奖证明验证器)、Web/移动客户端与官网保持闭源。线上运行于 **[bluffking.ai](https://bluffking.ai)**,该站将本仓库作为其求解器的 AGPL §13 对应源码对外提供。它的真实服务端盲发密码学(`crypto_real`)已在生产环境 **为可选的全真人「engine-blind」牌桌启用**，解密份额由玩家设备持有。下文链接的审计说明收录历史复核和当前机制的边界。
+
+### 在线玩（免费网页版）
+
+基于这些代码的游戏可在手机或电脑浏览器免费玩，免下载，不涉及真钱：
+
+- **德州扑克网页版**：<https://app.bluffking.ai/games/poker>（[介绍](https://bluffking.ai/zh/product/poker/)）。免注册即可和 AI 人机练习；注册免费账号后可进真人公开桌，或开 2–9 人好友桌，空位可由 AI 补齐。
+- **炸金花（拼三张）网页版**：<https://app.bluffking.ai/games/zjh>（[介绍](https://bluffking.ai/zh/product/zjh/)）。免注册人机练习；注册后可进真人公开桌或开 2–10 人好友房。
+- **牛牛（斗牛）网页版**：<https://app.bluffking.ai/games/niuniu>（[介绍](https://bluffking.ai/zh/product/niuniu/)）。免注册人机练习；注册后可进真人公开桌或开 2–6 人好友房。
 
 ### 仓库内容
 
