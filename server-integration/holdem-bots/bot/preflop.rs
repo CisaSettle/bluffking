@@ -206,17 +206,31 @@ pub(super) fn decide_rfi(ctx: &mut DecisionContext<'_>, bb: u32) -> PlayerAction
         return decide_bb_option(ctx, bb);
     }
 
-    let open_pct = ctx.profile.rfi_pct[rfi_knob_index(ctx.position)] as f64;
+    let unopened_pct = ctx.profile.rfi_pct[rfi_knob_index(ctx.position)] as f64;
+    let limpers = limpers_before(ctx);
+    let open_pct = iso_raise_pct(unopened_pct, limpers);
     let bucket = OpenBucket::for_position(ctx.position);
     let mix = open_range_mix(ctx.hole, bucket, open_pct);
     let should_open = mix >= 1.0 || (mix > 0.0 && ctx.rng.gen_bool(mix));
 
     if !should_open {
+        // Over limpers: a hand the seat would open into an unopened pot but
+        // that is too weak to isolate this many players completes the cheap
+        // price instead of folding a pot already laying long odds.
+        if limpers > 0
+            && ctx.to_call.0 > 0
+            && ctx.to_call.0 <= bb
+            && open_range_mix(ctx.hole, bucket, unopened_pct) > 0.0
+        {
+            return PlayerAction::Call;
+        }
+
         // A calling station is loose-PASSIVE, not a tighter Nit. Keep its low
         // persona RFI/PFR range, but limp the rest of the top STATION_CONTINUE_PCT
         // VPIP range (caricature: the loosest seat at the table). This is the only
-        // persona that limps by design; the others preserve the raise-or-fold
-        // contract from ADR-024/047. The limp band keeps the legacy class ranking.
+        // persona that open-limps by design; the others raise or fold first in
+        // (ADR-024/047) and call only behind limpers, above. The limp band keeps
+        // the legacy class ranking.
         if ctx.persona == BotPersona::Station && ctx.to_call.0 > 0 {
             let station_vpip_threshold =
                 ((169.0_f64 * STATION_CONTINUE_PCT / 100.0).round() as u32).min(169);
@@ -232,9 +246,32 @@ pub(super) fn decide_rfi(ctx: &mut DecisionContext<'_>, bb: u32) -> PlayerAction
             PlayerAction::Check
         }
     } else {
-        let raise_chips = rfi_open_chips(ctx, bb);
+        // Isolation size: the open plus one big blind per limper.
+        let raise_chips = rfi_open_chips(ctx, bb).saturating_add(bb.saturating_mul(limpers));
         emit_raise(ctx, raise_chips)
     }
+}
+
+/// Share of the unopened width kept per limper when raising over limpers.
+/// Each caller adds a player to beat and removes fold equity, so the
+/// isolation range is a prefix of the opening order that narrows
+/// geometrically: one limper keeps 60%, three keep about 22%.
+const ISO_WIDTH_PER_LIMPER: f64 = 0.6;
+
+/// Width of the raise-first-in range after `limpers` flat calls.
+pub(super) fn iso_raise_pct(unopened_pct: f64, limpers: u32) -> f64 {
+    unopened_pct * ISO_WIDTH_PER_LIMPER.powi(limpers as i32)
+}
+
+/// Flat calls (limps) ahead of us in an unraised preflop round.
+fn limpers_before(ctx: &DecisionContext<'_>) -> u32 {
+    if preflop_raise_depth(ctx) != 0 {
+        return 0;
+    }
+    ctx.street_actions
+        .iter()
+        .filter(|(seat, a)| *seat != ctx.seat && matches!(a, PlayerAction::Call))
+        .count() as u32
 }
 
 /// Raise-to of a first-in open. Open sizes (standard practice): the late
@@ -994,7 +1031,8 @@ pub(super) fn entry_range(
     match (entry.raised, entry.raises_before) {
         // Raise first in. Without a straddle the big blind can only raise
         // first in from its check option over limpers (`decide_bb_option`,
-        // +5 width); with a straddle it faces a call and uses `decide_rfi`.
+        // +5 width); with a straddle it faces a call and uses `decide_rfi`,
+        // whose width narrows per limper (`iso_raise_pct`).
         (true, 0) => Some(if bb_option_raise {
             (
                 rfi_priority_order(OpenBucket::Early),
@@ -1003,7 +1041,10 @@ pub(super) fn entry_range(
         } else {
             (
                 rfi_priority_order(OpenBucket::for_position(position)),
-                profile.rfi_pct[rfi_knob_index(position)] as f64,
+                iso_raise_pct(
+                    profile.rfi_pct[rfi_knob_index(position)] as f64,
+                    entry.callers_before as u32,
+                ),
             )
         }),
         // A 3-bet over one open.

@@ -300,6 +300,18 @@ impl BettingRound {
                 .is_some_and(|i| self.player_can_raise(i))
     }
 
+    /// Whether a decision is still owed by `player` at the current price: the
+    /// round is open and the player has not yet acted, or has been raised since.
+    pub fn awaits_action(&self, player: PlayerId) -> bool {
+        !self.done
+            && self.players.iter().any(|p| {
+                p.player_id == player
+                    && !p.folded
+                    && !p.all_in
+                    && (!p.has_acted || p.contributed.0 < self.current_bet.0)
+            })
+    }
+
     /// Whether `idx` may make an aggressive wager in the current state.
     ///
     /// Raise rights alone are insufficient: poker has no meaningful wager when
