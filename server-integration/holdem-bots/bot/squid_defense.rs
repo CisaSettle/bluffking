@@ -34,6 +34,8 @@ use std::cell::RefCell;
 /// Public squid pricing for the actor, supplied by the session.
 #[derive(Clone, Debug, Default)]
 pub struct SquidDefense {
+    /// Current hand's chip step for the opening-bet presets.
+    pub small_blind: u32,
     /// Smallest public side-game gain of winning this pot instead of any live
     /// opponent winning it (chips). Zero outside an active squid round.
     pub bonus: f64,
@@ -67,6 +69,7 @@ pub struct SquidRead {
     pub opening: OpeningReads,
     /// What the player's called river wagers tabled ([`super::river_bluffs`]).
     pub river_bluffs: Option<[ShoveRead; 3]>,
+    pub river_shove_bluffs: Option<[ShoveRead; 4]>,
     /// How the player has answered the bots' own raises on this street and
     /// preflop all-ins ([`adapt::RaiseRead`]); the default is no read.
     pub raise: adapt::RaiseRead,
@@ -91,6 +94,7 @@ impl SquidRead {
             open_pressure: 0.0,
             opening: OpeningReads::default(),
             river_bluffs: None,
+            river_shove_bluffs: None,
             raise: adapt::RaiseRead::default(),
         }
     }
@@ -165,6 +169,7 @@ impl SquidRead {
             width: smooth(stats.vpip_hands, stats.hands, DEFAULT_WIDTH, 0.05),
             opening: stats.opening_bets,
             river_bluffs: stats.river_wager_bluffs,
+            river_shove_bluffs: stats.river_shove_bluffs,
             raise: adapt::RaiseRead::default(),
             aggression: smooth(
                 stats.aggressive_actions,
@@ -312,7 +317,7 @@ impl CallQuote {
 /// Margin added per unit of average loss of the earlier token-priced calls
 /// against this player (both as shares of the prize). Above one, so the
 /// margin keeps rising while the calls still made lose a fraction of it.
-const RESULT_GAIN: f64 = 3.0;
+pub(crate) const RESULT_GAIN: f64 = 3.0;
 
 /// Whether putting `call` more chips into this pot against the field facing
 /// the hero now is paid for by the showdown share and the side value of
@@ -417,7 +422,14 @@ const STAB_MAX_FIELD: usize = 2;
 /// the previous street's aggressor while that player still acts behind: the
 /// fold share is measured on pots checked to the bettor. A flat 70% of the
 /// showdown chance when called, no raises and leads into the bettor made the
-/// stab bet too many hands. Inputs are the same public data as
+/// stab bet too many hands. The check it replaces is priced twice, against
+/// the opponents' ranges as their postflop lines narrow them and against the
+/// ranges they entered the flop with, and the bet must beat both: the
+/// narrowed reading alone put a hand with showdown value far behind (prod
+/// 2026-12-06…11, 123 heads-up river spots: modelled share 0.32, 0.46 without
+/// the narrowing, 0.44 at showdown) while the fold share stayed the player's
+/// average, so pairs were bet as bluffs for hundreds of big blinds in pots
+/// where the token was a tenth of the prize. Inputs are the same public data as
 /// [`defend`]; the action RNG is never consumed.
 pub(super) fn attack(
     ctx: &mut DecisionContext<'_>,
@@ -518,7 +530,19 @@ pub(super) fn attack(
     let called = realised * (called_share * (pot + 2.0 * b) + called_win * bonus) - b;
     let answered = (1.0 - STAB_RAISED) * called - STAB_RAISED * b;
     let stab = fold * (pot + bonus) + (1.0 - fold) * answered;
-    if stab > check + MARGIN * (pot + bonus) {
+    let margin = MARGIN * (pot + bonus);
+    if stab <= check + margin {
+        return action;
+    }
+    // The check is worth at least what it wins against the ranges the
+    // opponents entered the flop with: the fold share above is the player's
+    // measured answer to a bet whatever line it took, so the bet may not also
+    // count on that line having left it only hands that beat the bot.
+    let Some((wide_win, wide_share)) = showdown_reading(ctx, &live, None, None, false) else {
+        return action;
+    };
+    let wide_check = realised * (wide_share * pot + wide_win * bonus);
+    if stab > wide_check + margin {
         emit_bet(ctx, bet)
     } else {
         action
@@ -527,7 +551,7 @@ pub(super) fn attack(
 
 /// The [`showdown`] inputs that vary within one review: the opponents' seats,
 /// the aggressor and the bits of each `continues` share.
-type ShowdownKey = (Vec<u8>, Option<u8>, Option<Vec<u64>>);
+type ShowdownKey = (Vec<u8>, Option<u8>, Option<Vec<u64>>, bool);
 type ShowdownMemo = Vec<(ShowdownKey, Option<(f64, f64)>)>;
 
 thread_local! {
@@ -560,10 +584,25 @@ pub(super) fn showdown(
     aggressor: Option<u8>,
     continues: Option<&[f64]>,
 ) -> Option<(f64, f64)> {
+    showdown_reading(ctx, opponents, aggressor, continues, true)
+}
+
+/// [`showdown`] with a choice of how each opponent's postflop line is read:
+/// `narrowed` keeps the strongest share of its range at every wager and call
+/// (the reading every caller of [`showdown`] gets); otherwise the opponents
+/// hold the ranges they entered the flop with.
+fn showdown_reading(
+    ctx: &DecisionContext<'_>,
+    opponents: &[&SeatPublic],
+    aggressor: Option<u8>,
+    continues: Option<&[f64]>,
+    narrowed: bool,
+) -> Option<(f64, f64)> {
     let key: ShowdownKey = (
         opponents.iter().map(|s| s.seat).collect(),
         aggressor,
         continues.map(|c| c.iter().map(|share| share.to_bits()).collect()),
+        narrowed,
     );
     let cached = SHOWDOWN_MEMO.with(|memo| {
         memo.borrow()
@@ -573,7 +612,7 @@ pub(super) fn showdown(
     if let Some(result) = cached {
         return result;
     }
-    let result = simulate_showdown(ctx, opponents, aggressor, continues);
+    let result = simulate_showdown(ctx, opponents, aggressor, continues, narrowed);
     SHOWDOWN_MEMO.with(|memo| {
         if let Some(memo) = memo.borrow_mut().as_mut() {
             memo.push((key, result));
@@ -587,6 +626,7 @@ fn simulate_showdown(
     opponents: &[&SeatPublic],
     aggressor: Option<u8>,
     continues: Option<&[f64]>,
+    narrowed: bool,
 ) -> Option<(f64, f64)> {
     let known = ctx
         .board
@@ -606,7 +646,8 @@ fn simulate_showdown(
         .iter()
         .enumerate()
         .map(|(i, s)| {
-            let mut weights = line_weights(ctx, &combos, s.seat, Some(s.seat) == aggressor);
+            let mut weights =
+                line_weights(ctx, &combos, s.seat, Some(s.seat) == aggressor, narrowed);
             if let Some(keep) = continues.and_then(|c| c.get(i)) {
                 keep_strongest(
                     &combos,
@@ -676,6 +717,7 @@ fn line_weights(
     combos: &[HoleCards],
     seat: u8,
     is_aggressor: bool,
+    narrowed: bool,
 ) -> Vec<f64> {
     let read = ctx
         .squid_defense
@@ -755,21 +797,21 @@ fn line_weights(
     // Postflop: each wager or call keeps the strongest share of the range on
     // that street's board; larger wagers keep less, frequent bettors more.
     let scale = (aggression / DEFAULT_AGGRESSION).clamp(AGGRESSION_SCALE.0, AGGRESSION_SCALE.1);
+    let blinds = (ctx.squid_defense.small_blind, ctx.big_blind);
     let chances = if own
         .iter()
         .any(|(_, a)| a.street != Street::Preflop && a.increased_bet && a.to_call_before == 0)
     {
-        opening_read::chances(history, ctx.table.seats.len())
+        opening_read::chances(history, ctx.table.seats.len(), blinds)
     } else {
         Vec::new()
     };
-    for &(index, a) in own.iter().filter(|(_, a)| a.street != Street::Preflop) {
+    for &(index, a) in own
+        .iter()
+        .filter(|(_, a)| narrowed && a.street != Street::Preflop)
+    {
         let mut keep = if a.increased_bet {
-            let size = opening_read::size_class(
-                &a.action,
-                a.amount.saturating_sub(a.to_call_before),
-                a.pot_before.saturating_add(a.to_call_before),
-            );
+            let size = opening_read::public_size(a, blinds);
             let base = if a.to_call_before > 0 {
                 RAISE_KEEP[size]
             } else {
@@ -816,4 +858,69 @@ fn line_weights(
         }
     }
     weights
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::shark::tests::opening;
+    use engine::card::parse_card;
+
+    #[test]
+    fn both_range_models_reuse_the_recorded_half_pot_frequency() {
+        let wager = |amount| PublicAction {
+            street: Street::River,
+            seat: 1,
+            action: PlayerAction::Raise {
+                amount: Chips(amount),
+            },
+            increased_bet: true,
+            full_raise: true,
+            amount,
+            committed_to: amount,
+            to_call_before: 0,
+            pot_before: 30_456,
+        };
+        let chances = opening_read::chances(&[wager(15_250)], 2, (50, 100));
+        let mut read = SquidRead::prior(1);
+        for _ in 0..32 {
+            opening_read::observe(&mut read.opening, &chances, 1);
+        }
+        assert_eq!(read.opening[2][0][0].bets, [32, 0, 0]);
+
+        let [a, b, c, d, e, f, g, h, i] =
+            ["As", "Kd", "8c", "5h", "2c", "Qd", "Jh", "Ah", "Ad"].map(|s| parse_card(s).unwrap());
+        let board = BoardCards {
+            flop: Some([a, b, c]),
+            turn: Some(d),
+            river: Some(e),
+        };
+        let combos = [HoleCards::new(f, g), HoleCards::new(h, i)];
+        let seats = [0, 1].map(|seat| SeatPublic {
+            seat,
+            stack: 45_000,
+            ..Default::default()
+        });
+        let weights = |amount, step| {
+            let mut rng = StdRng::seed_from_u64(1);
+            let history = [wager(amount)];
+            let mut ctx = opening(&mut rng, &board, &seats);
+            ctx.big_blind = 100;
+            ctx.squid_defense.small_blind = step;
+            ctx.squid_defense.reads.push(read);
+            ctx.public_history = Some(&history);
+            ctx.squid_defense.history = Some(history.to_vec());
+            (
+                LineEvidence::new(&ctx, 1)
+                    .with_bet_rates(&ctx, 1)
+                    .weight(combos[0]),
+                line_weights(&ctx, &combos, 1, true, true)[0],
+            )
+        };
+        let exact = weights(15_228, 50);
+        assert_eq!(weights(15_250, 50), exact);
+        for other in [weights(15_251, 50), weights(15_250, 10)] {
+            assert!(other.0 < exact.0 && other.1 < exact.1);
+        }
+    }
 }

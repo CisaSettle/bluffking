@@ -69,6 +69,11 @@ pub enum Game {
     /// plain cash pot, where nothing but the pot pays for it.
     HoldemSquid = 3,
     ShortDeckSquid = 4,
+    /// Short Deck reads of the bots' own actions: the humans' answers to the
+    /// bots' raises and what the bots' calls returned. `ShortDeck` has no
+    /// free codes left for them (96–223 are its first-action cells).
+    ShortDeckBot = 5,
+    ShortDeckSquidBot = 6,
 }
 
 impl Game {
@@ -79,6 +84,8 @@ impl Game {
             2 => Some(Self::ShortDeck),
             3 => Some(Self::HoldemSquid),
             4 => Some(Self::ShortDeckSquid),
+            5 => Some(Self::ShortDeckBot),
+            6 => Some(Self::ShortDeckSquidBot),
             _ => None,
         }
     }

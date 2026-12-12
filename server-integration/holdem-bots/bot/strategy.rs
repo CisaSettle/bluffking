@@ -342,7 +342,11 @@ impl LineEvidence {
         let Some(read) = ctx.squid_defense.reads.iter().find(|r| r.seat == seat) else {
             return self;
         };
-        let chances = opening_read::chances(history, ctx.table.seats.len());
+        let chances = opening_read::chances(
+            history,
+            ctx.table.seats.len(),
+            (ctx.squid_defense.small_blind, ctx.big_blind),
+        );
         for evidence in &mut self.0 {
             if !matches!(evidence.action, LineAction::Bet) || evidence.raised {
                 continue;

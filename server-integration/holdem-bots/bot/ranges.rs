@@ -255,6 +255,13 @@ pub(super) fn class_mix_in_order(
     ((target_combos - prior_combos as f64) / current_combos as f64).clamp(0.0, 1.0)
 }
 
+/// Share of all 1,326 holdings ranked ahead of the middle of `class` in
+/// `order`: a range of the top `w` of the order averages `w / 2`.
+pub(super) fn class_place(order: &PriorityOrder, class: (Rank, Rank, bool)) -> f64 {
+    let rank = order.position(class);
+    (f64::from(order.prior_combos[rank]) + f64::from(class_combos(order[rank])) / 2.0) / 1_326.0
+}
+
 /// [`range_mix_in_order`] where each class only brings `residual(class)` of
 /// its combos (the probability mass not already consumed by an earlier
 /// decision). Returns the conditional probability of selecting `hole` given

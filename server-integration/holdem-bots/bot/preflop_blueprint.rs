@@ -3,8 +3,8 @@
 //! See scripts/export-shark-preflop.rs for the game and its best-response check.
 
 use super::{
-    call_or_all_in, emit_raise, hand_class, hand_rank_169, BotPersona, Chips, DecisionContext,
-    PlayerAction, PublicAction, Street,
+    adapt, call_or_all_in, emit_raise, hand_class, hand_rank_169, sorted_ranks, BotPersona, Chips,
+    DecisionContext, PlayerAction, PublicAction, Rank, Street,
 };
 use flate2::read::GzDecoder;
 use rand::Rng;
@@ -233,6 +233,134 @@ impl Node {
         }
         last_positive.expect("preflop policy has positive mass")
     }
+
+    /// [`Node::sample`] against the player whose re-raise the hero faces.
+    /// The solved mix answers a 3-bet as the solved opponent would answer the
+    /// 4-bet; the chart's 4-bets already follow how each human has answered
+    /// the bots' sized 4-bets ([`adapt::RaiseRead`], cells 117–119), and this
+    /// moves the solved mix by the same read with the same two functions.
+    /// A hand outside QQ+/AK that [`adapt::four_bet_value`] makes a value
+    /// 4-bet against this player raises with the mass the solve calls or
+    /// folds; any other hand outside QQ+/AK raises in proportion to the folds
+    /// seen ([`adapt::four_bet_bluff_pct`]), trading the difference with its
+    /// calls and folds in their solved proportion. Only raises of at most
+    /// [`adapt::SIZED_FOUR_BET_STACK_SHARE`] of the shorter stack move (`to`
+    /// = an edge's raise-to in chips, `shorter` = the shorter of the two
+    /// stacks): the read is of answers to those. All-in edges keep their
+    /// mass. No read, a bot, an opener's raise: the solved sample for the
+    /// same `draw`, bit for bit.
+    fn sample_against(
+        &self,
+        class: usize,
+        draw: f64,
+        ctx: &DecisionContext<'_>,
+        to: impl Fn(u16) -> f64,
+        shorter: f64,
+    ) -> Move {
+        let solved = self.sample(class, draw);
+        let Some(weights) = self.read_weights(class, ctx, to, shorter) else {
+            return solved;
+        };
+        let mut target = draw * weights.iter().sum::<f64>();
+        let mut last_positive = None;
+        for (edge, weight) in self.edges.iter().zip(weights) {
+            if weight <= 0.0 {
+                continue;
+            }
+            last_positive = Some(edge.play);
+            if target < weight {
+                return edge.play;
+            }
+            target -= weight;
+        }
+        last_positive.unwrap_or(solved)
+    }
+
+    fn read_weights(
+        &self,
+        class: usize,
+        ctx: &DecisionContext<'_>,
+        to: impl Fn(u16) -> f64,
+        shorter: f64,
+    ) -> Option<Vec<f64>> {
+        let aggressor = ctx.last_aggressor_seat.filter(|seat| *seat != ctx.seat)?;
+        let read = ctx
+            .squid_defense
+            .reads
+            .iter()
+            .find(|r| r.seat == aggressor)?
+            .raise;
+        if read.four_bet_fold == 0.0 && read.four_bet_shown <= 0.0 {
+            return None;
+        }
+        let raises = ctx
+            .public_history?
+            .iter()
+            .filter(|f| f.street == Street::Preflop && f.increased_bet)
+            .count();
+        let (high, low) = sorted_ranks(ctx.hole);
+        if raises < 2
+            || (high == low && high >= Rank::Queen)
+            || (high, low) == (Rank::Ace, Rank::King)
+        {
+            return None;
+        }
+        let sized = |edge: &Edge| {
+            matches!(edge.play, Move::Raise(size)
+                if to(size) <= adapt::SIZED_FOUR_BET_STACK_SHARE * shorter)
+        };
+        let passive = |edge: &Edge| !matches!(edge.play, Move::Raise(_));
+        let mut weights: Vec<f64> = (0..self.edges.len())
+            .map(|i| f64::from(self.strategy[i * CLASSES + class]))
+            .collect();
+        let mass = |weights: &[f64], pick: &dyn Fn(&Edge) -> bool| {
+            self.edges
+                .iter()
+                .zip(weights)
+                .filter(|(e, _)| pick(e))
+                .map(|(_, w)| *w)
+                .sum::<f64>()
+        };
+        let raised = mass(&weights, &sized);
+        let rest = mass(&weights, &passive);
+        let first_sized = self.edges.iter().position(sized)?;
+        let others = ctx
+            .table
+            .seats
+            .iter()
+            .filter(|s| s.seat != ctx.seat && s.seat != aggressor && !s.folded)
+            .count();
+        let wanted = if read.four_bet_shown > 0.0 && adapt::four_bet_value(ctx.hole, read, others) {
+            raised + rest
+        } else {
+            (raised * adapt::four_bet_bluff_pct(1.0, read)).min(raised + rest)
+        };
+        if wanted == raised {
+            return None;
+        }
+        // Mass leaving the sized raises of a hand the solve never calls or
+        // folds goes to the fold, else the call.
+        let sink = self
+            .edges
+            .iter()
+            .position(|e| e.play == Move::Fold)
+            .or_else(|| self.edges.iter().position(|e| e.play == Move::Call))?;
+        for (i, edge) in self.edges.iter().enumerate() {
+            if sized(edge) {
+                if raised > 0.0 {
+                    weights[i] *= wanted / raised;
+                } else if i == first_sized {
+                    weights[i] = wanted;
+                }
+            } else if passive(edge) && rest > 0.0 {
+                weights[i] *= (raised + rest - wanted) / rest;
+            }
+        }
+        if rest <= 0.0 {
+            weights[sink] += raised - wanted;
+        }
+        Some(weights)
+    }
 }
 
 #[cfg(test)]
@@ -347,7 +475,19 @@ pub(super) fn decision_with_opponents(
     if node.reach[class] < MIN_HAND_REACH {
         return None;
     }
-    let play = node.sample(class, ctx.rng.gen::<f64>());
+    let draw = ctx.rng.gen::<f64>();
+    let shorter = ctx
+        .last_aggressor_seat
+        .and_then(|seat| dealt.iter().find(|p| p.seat == seat))
+        .map_or(0, |p| p.stack.saturating_add(p.committed_this_street))
+        .min(original[node.actor]);
+    let play = node.sample_against(
+        class,
+        draw,
+        ctx,
+        |size| f64::from(u32::from(size) * unit),
+        f64::from(shorter),
+    );
     if let Some(model) = model.filter(|_| {
         play == Move::Fold
             && stack / unit == 200
@@ -462,7 +602,16 @@ pub(super) fn hu_nearest(ctx: &mut DecisionContext<'_>) -> Option<PlayerAction> 
         return None;
     }
     let bet = f64::from(*node.posted.iter().max()?);
-    Some(match node.sample(class, ctx.rng.gen::<f64>()) {
+    let draw = ctx.rng.gen::<f64>();
+    let scale = f64::from(ctx.current_bet.0) / bet;
+    let play = node.sample_against(
+        class,
+        draw,
+        ctx,
+        |size| f64::from(size) * scale,
+        f64::from(effective),
+    );
+    Some(match play {
         Move::Fold if ctx.to_call.0 == 0 => PlayerAction::Check,
         Move::Fold => PlayerAction::Fold,
         Move::Check => call_or_all_in(ctx),

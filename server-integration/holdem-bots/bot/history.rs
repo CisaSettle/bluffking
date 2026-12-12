@@ -10,7 +10,7 @@ use engine::{PlayerAction, PlayerId, Street, StreetActionFact};
 pub struct PublicAction {
     pub street: Street,
     pub seat: u8,
-    /// Raw action. Use the flags below rather than treating every all-in as a
+    /// Stack-exhausting postflop raises are all-ins. Use the flags for a
     /// raise: an all-in may be a call or a short raise without reopening.
     pub action: PlayerAction,
     pub increased_bet: bool,
@@ -31,6 +31,15 @@ impl PublicAction {
     }
 }
 
+/// Raise-to-stack and the all-in button expose the same postflop wager.
+pub(super) fn postflop_action(fact: &StreetActionFact) -> PlayerAction {
+    if fact.increased_bet && fact.stack_after == engine::Chips::ZERO {
+        PlayerAction::AllIn
+    } else {
+        fact.action.clone()
+    }
+}
+
 /// Project already-public engine facts in street order. Any unmapped player
 /// invalidates the projection, so an incomplete history cannot masquerade as
 /// a limped pot. The caller supplies only already-recorded streets.
@@ -45,7 +54,11 @@ pub fn public_action_history(
             Some(PublicAction {
                 street,
                 seat: seat_of(fact.player_id)?,
-                action: fact.action,
+                action: if street == Street::Preflop {
+                    fact.action
+                } else {
+                    postflop_action(&fact)
+                },
                 increased_bet: fact.increased_bet,
                 full_raise: fact.full_raise,
                 amount: fact.amount.0,

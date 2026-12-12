@@ -15,6 +15,7 @@ pub mod adapt;
 mod all_in;
 pub mod call_results;
 pub mod commitment;
+pub mod hint_read;
 pub mod learning;
 pub mod opening_read;
 pub mod opponent_memory;
@@ -40,6 +41,7 @@ pub use seven_deuce::bounty_value as seven_deuce_bounty_value;
 mod mushroom;
 mod squid_defense;
 pub use squid_defense::{SquidDefense, SquidRead};
+pub(crate) use squid_defense::RESULT_GAIN as TOKEN_RESULT_GAIN;
 mod strategy;
 pub use shark::river_half_pot_opportunity;
 use shark::*;
@@ -841,6 +843,9 @@ pub struct OpponentStats {
     /// ([`river_bluffs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) river_wager_bluffs: Option<[ShoveRead; 3]>,
+    /// Called river all-ins by raise size relative to the pot after calling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) river_shove_bluffs: Option<[ShoveRead; 4]>,
     /// What this player tabled after its flop and turn all-ins were called
     /// ([`shove_read`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -892,6 +897,10 @@ impl OpponentStats {
                 (first, last) => last.or(first),
             },
             river_wager_bluffs: match (earlier.river_wager_bluffs, self.river_wager_bluffs) {
+                (Some(first), Some(last)) => Some(std::array::from_fn(|i| first[i].then(last[i]))),
+                (first, last) => last.or(first),
+            },
+            river_shove_bluffs: match (earlier.river_shove_bluffs, self.river_shove_bluffs) {
                 (Some(first), Some(last)) => Some(std::array::from_fn(|i| first[i].then(last[i]))),
                 (first, last) => last.or(first),
             },
@@ -1109,13 +1118,13 @@ pub(crate) fn table_decision_with_postflop(
         choice
     } else if let Some(choice) = postflop
         .and_then(|policy| policy.decision(ctx.rng, opponents))
-        .filter(|(action, _)| !read_overrules_fold(ctx, action))
+        .filter(|(action, _)| !read_overrules_solved(ctx, action))
     {
         let (action, source) = choice;
-        (
-            squid_defense::with_showdown_memo(|| call_results::review(ctx, action)),
-            source,
-        )
+        // A solved opening bet without a hand is restrained like any other
+        // against humans who have been answering such bets and winning.
+        let action = squid_defense::with_showdown_memo(|| call_results::review(ctx, action));
+        (adapt::restrain_open(ctx, action), source)
     } else {
         let proposed = match (ctx.persona, opponents) {
             (BotPersona::Shark, Some(model)) => decide_shark(ctx, model, &mut evidence),
@@ -1142,16 +1151,36 @@ pub(crate) fn table_decision_with_postflop(
 }
 
 /// The solved heads-up models price a wager against authored ranges and never
-/// see the online read of the bettor. When this player's line has kept taking
-/// pots uncontested (positive personal pressure; prod 2026-12-06: one player's
-/// turn overbets stood at +0.43 while the solved turn kept folding pairs to
-/// them), a solved fold is decided again by the range policy, whose defence
-/// share and river floor widen with that read.
-fn read_overrules_fold(ctx: &DecisionContext<'_>, action: &PlayerAction) -> bool {
-    *action == PlayerAction::Fold
-        && ctx.persona == BotPersona::Shark
-        && ctx.to_call.0 > 0
-        && ctx.line_pressure > 0.0
+/// see the online reads of the opponent, so a solved action those reads speak
+/// against is decided again by the range policy, which carries every read:
+///
+/// * a fold when this player's line has kept taking pots uncontested
+///   (positive personal pressure; prod 2026-12-06: one player's turn overbets
+///   stood at +0.43 while the solved turn kept folding pairs to them) — the
+///   range policy's defence share and river floor widen with that read;
+/// * a call or raise when the bots have kept paying this line off (negative
+///   pressure) — its continuing range tightens with that read;
+/// * a raise over the wager of a player who folds to the bots' raises less,
+///   or re-raises them more, than a raise assumes ([`adapt::RaiseRead`]) —
+///   the range policy prices the raise by those answers.
+///
+/// With no read every solved action stands.
+fn read_overrules_solved(ctx: &DecisionContext<'_>, action: &PlayerAction) -> bool {
+    if ctx.persona != BotPersona::Shark || ctx.to_call.0 == 0 {
+        return false;
+    }
+    match action {
+        PlayerAction::Fold => ctx.line_pressure > 0.0,
+        PlayerAction::Call => ctx.line_pressure < 0.0,
+        PlayerAction::Raise { .. } | PlayerAction::AllIn => {
+            ctx.line_pressure < 0.0
+                || ctx.squid_defense.reads.iter().any(|read| {
+                    Some(read.seat) == ctx.last_aggressor_seat
+                        && (read.raise.fold < 0.0 || read.raise.reraise > 0.0)
+                })
+        }
+        _ => false,
+    }
 }
 
 fn shark_baseline(

@@ -1,4 +1,4 @@
-//! Deterministic three-dice draws and the actual small/big payout rules.
+//! Deterministic three-dice draws and the actual small/big/triple payout rules.
 //!
 //! A `sicbo` draw mixes the committed server seed with the bettor's client
 //! seed. A `sicbo-room` draw commits the server seed before betting opens, then
@@ -47,7 +47,12 @@ pub fn jackpot(reveal: &Reveal, player_seed: &str, won: bool) -> i64 {
 pub enum Side {
     Small,
     Big,
+    /// 豹子: any three matching dice.
+    Triple,
 }
+
+/// Net winnings per unit staked on [`Side::Triple`] (6 of 216 rolls).
+pub const TRIPLE_PAYOUT: i64 = 30;
 
 pub const ACCEPTANCE_KIND: &str = "sicbo-wager-v1";
 pub const RECOVERY_KIND: &str = "sicbo-wager-recovery-v1";
@@ -295,22 +300,26 @@ pub fn draw(reveal: &Reveal, player_seeds: &[String]) -> Result<[u8; 3], String>
 }
 
 pub fn wins(dice: [u8; 3], side: Side) -> bool {
-    if dice.iter().any(|die| !(1..=6).contains(die)) || (dice[0] == dice[1] && dice[1] == dice[2]) {
+    if dice.iter().any(|die| !(1..=6).contains(die)) {
         return false;
     }
+    let triple = dice[0] == dice[1] && dice[1] == dice[2];
     let total: u8 = dice.iter().sum();
     match side {
-        Side::Small => (4..=10).contains(&total),
-        Side::Big => (11..=17).contains(&total),
+        Side::Small => !triple && (4..=10).contains(&total),
+        Side::Big => !triple && (11..=17).contains(&total),
+        Side::Triple => triple,
     }
 }
 
-/// Callers validate the positive stake against MIN_STAKE..=MAX_STAKE first.
+/// Small and big pay even money and lose to a triple; a triple bet pays
+/// [`TRIPLE_PAYOUT`] to 1. Callers validate the positive stake against
+/// MIN_STAKE..=MAX_STAKE first.
 pub fn delta(dice: [u8; 3], side: Side, stake: i64) -> i64 {
-    if wins(dice, side) {
-        stake
-    } else {
-        -stake
+    match (wins(dice, side), side) {
+        (true, Side::Triple) => stake * TRIPLE_PAYOUT,
+        (true, _) => stake,
+        (false, _) => -stake,
     }
 }
 

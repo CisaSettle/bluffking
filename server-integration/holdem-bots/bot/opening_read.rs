@@ -15,8 +15,8 @@
 //! previous street (the initiative) and whether more than one opponent was
 //! left; each size class counts on its own. The read is shrunk toward the
 //! authored share until it has a sample and never narrows it, so an unknown or
-//! rare bettor keeps the authored model (whose half-pot class, like the online
-//! lines', now includes a half pot rounded up by one chip). The widening then
+//! rare bettor keeps the authored model. Opening sizes use the same blind
+//! increments as the online line reads. The widening then
 //! follows the online read of the bettor's line ([`crate::bot_adapt`]) on every
 //! one of its opening bets: a player whose bets keep winning when the bots call is back
 //! at the authored model at a fully negative read, before the narrowing of the
@@ -73,23 +73,43 @@ fn street_index(street: Street) -> Option<usize> {
     }
 }
 
-/// Size class of a wager increase of `raise` over `pot` (the pot after
-/// calling): at most half pot (a half pot rounded up to the next chip
-/// included), at most pot, larger or all-in. The range models' own classes.
-pub fn size_class(action: &PlayerAction, raise: u32, pot: u32) -> usize {
-    if matches!(action, PlayerAction::AllIn) || raise > pot {
-        2
-    } else if raise <= pot.div_ceil(2) {
-        0
-    } else {
-        1
+/// Size class of a public wager. Opening bets use the same preset rounding
+/// as the online pressure read. Raises use the increase over the pot after
+/// calling, without snapping a raise-to amount to an opening preset.
+pub(super) fn size_class(
+    street: Street,
+    action: &PlayerAction,
+    amount: u32,
+    pot_before: u32,
+    to_call_before: u32,
+    blinds: (u32, u32),
+) -> usize {
+    if matches!(action, PlayerAction::AllIn) {
+        return 2;
     }
+    if to_call_before == 0 {
+        return super::adapt::opening_size(street, amount, pot_before, blinds);
+    }
+    let raise = amount.saturating_sub(to_call_before);
+    let pot = pot_before.saturating_add(to_call_before);
+    usize::from(raise > pot.div_ceil(2)) + usize::from(raise > pot)
+}
+
+pub(super) fn public_size(a: &PublicAction, blinds: (u32, u32)) -> usize {
+    size_class(
+        a.street,
+        &a.action,
+        a.amount,
+        a.pot_before,
+        a.to_call_before,
+        blinds,
+    )
 }
 
 /// Every postflop chance to open the betting in `history`: a player's first
 /// action on a street that nobody has bet yet. `dealt` is the number of
 /// players dealt into the hand; all-in players still count as opponents.
-pub fn chances(history: &[PublicAction], dealt: usize) -> Vec<Chance> {
+pub fn chances(history: &[PublicAction], dealt: usize, blinds: (u32, u32)) -> Vec<Chance> {
     let mut out = Vec::new();
     let mut folded: Vec<u8> = Vec::new();
     let mut previous_aggressor: Option<u8> = None;
@@ -115,9 +135,7 @@ pub fn chances(history: &[PublicAction], dealt: usize) -> Vec<Chance> {
                         initiative: previous_aggressor == Some(a.seat),
                         multiway: live > 2,
                     },
-                    bet: a
-                        .increased_bet
-                        .then(|| size_class(&a.action, a.amount, a.pot_before)),
+                    bet: a.increased_bet.then(|| public_size(a, blinds)),
                     index,
                 });
             }
@@ -206,4 +224,43 @@ pub fn keep(reads: &OpeningReads, spot: Spot, size: usize, prior: f64, s: f64) -
         1.0
     };
     prior + (read - prior) * back_off
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine::Chips;
+
+    #[test]
+    fn only_opening_presets_share_a_rounded_size() {
+        let wager = |street, amount, pot, price| {
+            size_class(
+                street,
+                &PlayerAction::Raise {
+                    amount: Chips(amount),
+                },
+                amount,
+                pot,
+                price,
+                (50, 100),
+            )
+        };
+        assert_eq!(wager(Street::Flop, 3_200, 6_350, 0), 0);
+        assert_eq!(wager(Street::Turn, 4_400, 8_750, 0), 0);
+        assert_eq!(wager(Street::River, 15_350, 30_356, 100), 1);
+        assert_eq!(wager(Street::River, 4_980, 4_970, 0), 1);
+        assert_eq!(wager(Street::Turn, 4_980, 4_970, 0), 2);
+        assert_eq!(wager(Street::River, 5_080, 4_870, 100), 2);
+        assert_eq!(
+            size_class(
+                Street::River,
+                &PlayerAction::AllIn,
+                15_250,
+                30_456,
+                0,
+                (50, 100)
+            ),
+            2
+        );
+    }
 }

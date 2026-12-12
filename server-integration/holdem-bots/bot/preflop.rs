@@ -730,7 +730,15 @@ fn speculative_preflop_call(ctx: &DecisionContext<'_>) -> PlayerAction {
 
 /// Fraction of the effective stack beyond which a preflop raise is made as a
 /// jam instead (standard practice: do not leave a sliver behind).
-pub(super) const PREFLOP_JAM_STACK_FRACTION: f64 = 0.40;
+pub(super) const PREFLOP_JAM_STACK_FRACTION: f64 = adapt::SIZED_FOUR_BET_STACK_SHARE;
+
+/// A deep third seat can contest a side pot. It cannot make a short
+/// aggressor's response to an effective jam a sized re-raise observation.
+fn sized_against_aggressor(ctx: &DecisionContext<'_>, requested: u32) -> bool {
+    !preflop_aggressor_is_all_in(ctx)
+        && f64::from(normalized_raise_to(ctx, requested))
+            <= f64::from(preflop_aggressor_effective_stack(ctx)) * PREFLOP_JAM_STACK_FRACTION
+}
 
 /// Effective stack for the hero this street: against the deepest live
 /// opponent when the table is known, else the hero's own stack.
@@ -831,14 +839,37 @@ pub(super) fn decide_vs_3bet(ctx: &mut DecisionContext<'_>) -> PlayerAction {
         return emit_preflop_raise(ctx, four_bet_to);
     }
 
+    // How the 3-bettor has answered the bots' 4-bets ([`adapt::RaiseRead`];
+    // zero for a bot, an unread player or a tournament): a player who calls
+    // them wide and rarely raises again is 4-bet for value with more hands,
+    // one who rarely folds with fewer bluffs.
+    let read = ctx
+        .last_aggressor_seat
+        .and_then(|seat| ctx.squid_defense.reads.iter().find(|r| r.seat == seat))
+        .map(|r| r.raise)
+        .unwrap_or_default();
+    // Bluffs never jam: once the (normalised) 4-bet would commit more than
+    // the jam fraction, the bluff branch is skipped entirely. Neither do the
+    // wider value hands: the read is of answers to a sized 4-bet.
+    let jam_required = preflop_raise_would_jam(ctx, four_bet_to)
+        || (ctx.persona == BotPersona::Shark && !sized_against_aggressor(ctx, four_bet_to));
+    if !jam_required && read.four_bet_shown > 0.0 && preflop_bluff_can_raise(ctx) {
+        let others = ctx
+            .table
+            .seats
+            .iter()
+            .filter(|s| s.seat != ctx.seat && Some(s.seat) != ctx.last_aggressor_seat && !s.folded)
+            .count();
+        if adapt::four_bet_value(ctx.hole, read, others) {
+            return emit_preflop_raise(ctx, four_bet_to);
+        }
+    }
+
     let bluff_mix = range_mix_in_order(
         four_bet_bluff_order(),
         ctx.hole,
-        four_bet_bluff_pct(ctx.profile),
+        adapt::four_bet_bluff_pct(four_bet_bluff_pct(ctx.profile), read),
     );
-    // Bluffs never jam: once the (normalised) 4-bet would commit more than
-    // the jam fraction, the bluff branch is skipped entirely.
-    let jam_required = preflop_raise_would_jam(ctx, four_bet_to);
     if !jam_required && (bluff_mix >= 1.0 || (bluff_mix > 0.0 && ctx.rng.gen_bool(bluff_mix))) {
         return if preflop_bluff_can_raise(ctx) {
             emit_preflop_raise(ctx, four_bet_to)
@@ -919,14 +950,13 @@ pub(super) fn decide_vs_4bet(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     let suited = ctx.hole.card1.suit == ctx.hole.card2.suit;
     let pair = h == l;
     let five_bet_to = (f64::from(ctx.current_bet.0) * FIVE_BET_MULTIPLIER).round() as u32;
-    // Depth is measured against the 4-bettor (a deep player waiting behind a
-    // short 4-bettor does not make a sized 5-bet sensible), and against the
-    // table-wide effective stack (`preflop_raise_would_jam`).
+    // A short 4-bettor can commit only their own stack. If another
+    // opponent can still match a deep shove, Shark sizes its premiums
+    // against that stack and skips the bluff against the short 4-bettor.
+    let sized = sized_against_aggressor(ctx, five_bet_to);
     let deep = ctx.can_raise
-        && !preflop_aggressor_is_all_in(ctx)
         && !preflop_raise_would_jam(ctx, five_bet_to)
-        && f64::from(normalized_raise_to(ctx, five_bet_to))
-            <= f64::from(preflop_aggressor_effective_stack(ctx)) * PREFLOP_JAM_STACK_FRACTION;
+        && (sized || ctx.persona == BotPersona::Shark);
     let jam = |ctx: &DecisionContext<'_>| {
         if ctx.can_raise {
             PlayerAction::AllIn
@@ -964,7 +994,12 @@ pub(super) fn decide_vs_4bet(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     if pair && h == Rank::Jack && ctx.rng.gen_bool(0.3) {
         return call_or_all_in(ctx);
     }
-    if ctx.profile.allows_4bet_bluffs && suited && h == Rank::Ace && l == Rank::Five {
+    if ctx.profile.allows_4bet_bluffs
+        && (!deep || sized)
+        && suited
+        && h == Rank::Ace
+        && l == Rank::Five
+    {
         if !preflop_bluff_can_raise(ctx) {
             return speculative_preflop_call(ctx);
         }
@@ -1172,4 +1207,88 @@ fn defends_reraise_by_mdf(ctx: &mut DecisionContext<'_>) -> bool {
     let share = reraise_defence_share(ctx.pot.0, ctx.current_bet.0, ctx.to_call.0, defenders.len());
     let mix = range_mix_in_order(order, ctx.hole, own_pct * share);
     mix >= 1.0 || (mix > 0.0 && ctx.rng.gen_bool(mix))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bot::preflop_blueprint::snapshot_with;
+    use engine::{card::parse_card, GameHand, PlayerId, PokerRng};
+
+    fn raised_then_called(stacks: [u32; 3], raises: &[u32]) -> GameHand {
+        let seats = stacks
+            .into_iter()
+            .enumerate()
+            .map(|(i, stack)| (PlayerId(i as u64 + 1), Chips(stack), i as u8))
+            .collect();
+        let mut game = GameHand::new_with_rng(
+            seats,
+            0,
+            Chips(10),
+            Chips(5),
+            PokerRng::from_seed_bytes([45; 32]),
+        );
+        game.start().unwrap();
+        for &size in raises {
+            let raise = PlayerAction::Raise {
+                amount: Chips(size),
+            };
+            game.apply_action(game.snapshot().current_actor.unwrap(), raise)
+                .unwrap();
+        }
+        game.apply_action(game.snapshot().current_actor.unwrap(), PlayerAction::Call)
+            .unwrap();
+        game
+    }
+
+    #[test]
+    fn sized_four_bet_read_stops_at_the_three_bettors_stack_boundary() {
+        // BTN opens, SB 3-bets, deep BB calls. Only the SB's stack varies.
+        let response = |stack, read_seat| {
+            let game = raised_then_called([5000, stack, 5000], &[30, 100]);
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    ctx.last_aggressor_seat = Some(1);
+                    ctx.position = Position::Dealer;
+                    ctx.hole = HoleCards::new(parse_card("Jh").unwrap(), parse_card("Jd").unwrap());
+                    let mut wide = SquidRead::prior(read_seat);
+                    wide.raise.four_bet_fold = -0.3;
+                    wide.raise.four_bet_reraise = -0.39;
+                    wide.raise.four_bet_shown = 0.22;
+                    ctx.squid_defense.reads.push(wide);
+                    table_decision(ctx, None).0
+                },
+            )
+        };
+        // The actual raise to 230 is exactly 40% of 575.
+        assert_eq!(response(575, 1), PlayerAction::Raise { amount: Chips(230) });
+        assert_eq!(response(575, 2), PlayerAction::Call);
+        assert_eq!(response(574, 1), PlayerAction::Call);
+        assert_eq!(response(210, 1), response(210, 2));
+    }
+
+    #[test]
+    fn short_four_bettor_does_not_trigger_a_deep_side_pot_jam() {
+        // BTN opens, Shark SB 3-bets, BB 4-bets to 22 BB, BTN calls.
+        let response = |deep| {
+            let game = raised_then_called([deep, deep, 250], &[30, 100, 220]);
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    ctx.last_aggressor_seat = Some(2);
+                    ctx.position = Position::SmallBlind;
+                    ctx.hole = HoleCards::new(parse_card("Ah").unwrap(), parse_card("Ad").unwrap());
+                    table_decision(ctx, None).0
+                },
+            )
+        };
+        assert_eq!(response(500), PlayerAction::AllIn);
+        assert!(matches!(
+            response(5000),
+            PlayerAction::Call | PlayerAction::Raise { amount: Chips(490) }
+        ));
+    }
 }
