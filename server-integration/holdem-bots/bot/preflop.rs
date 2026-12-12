@@ -18,12 +18,12 @@ pub(super) fn preflop_raise_depth(ctx: &DecisionContext<'_>) -> usize {
         .count()
 }
 
-/// Assumed top-of-range width (fraction of combos) for the player whose
-/// raise we face, by full-raise depth. Deliberately tight: a value-heavy
+/// Assumed top-of-range width (fraction of combos) for the player who made
+/// the raise at this full-raise depth. Deliberately tight: a value-heavy
 /// estimate lowers our equity, so the price floor below only fires when the
 /// price is clearly too good to fold even against a strong range. An open
 /// uses the reference (ClubRegular) opening width for the opener's seat.
-fn price_floor_villain_width(ctx: &DecisionContext<'_>, depth: usize) -> f64 {
+pub(super) fn raiser_width(ctx: &DecisionContext<'_>, depth: usize) -> f64 {
     match depth {
         0 | 1 => preflop_opener_seat(ctx)
             .and_then(|seat| ctx.table.position_of(seat))
@@ -126,7 +126,7 @@ fn defend_cheap_preflop_price(ctx: &DecisionContext<'_>, action: PlayerAction) -
     } else {
         0.70
     };
-    let width = adapt::range_width(price_floor_villain_width(ctx, depth), pressure);
+    let width = adapt::range_width(raiser_width(ctx, depth), pressure);
     let equity = f64::from(shove_range_equity(ctx.hole, width).combined_pct) / 100.0;
     let effective = equity * realisation * 0.72_f64.powi(callers_in as i32);
     let margin = 0.02 + 0.015 * f64::from(waiting);

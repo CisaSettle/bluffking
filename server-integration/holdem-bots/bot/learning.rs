@@ -13,7 +13,7 @@ mod storage;
 pub use storage::{record, run};
 
 // Bump for ANY recipe/decision/reward change; never compare incompatible recipes.
-pub const RECIPE_VERSION: i32 = 22;
+pub const RECIPE_VERSION: i32 = 23;
 const MODES: usize = 3;
 const ARMS: usize = 3;
 static POLICY: LazyLock<RwLock<Policy>> = LazyLock::new(|| RwLock::new(Policy::default()));

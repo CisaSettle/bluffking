@@ -323,6 +323,34 @@ pub fn observe_rate(game: Game, beans: bool, line: u8, user: Uuid, per: usize, h
     average(game, beans, line, user, signal, RATE_DECAY);
 }
 
+/// Record one settled result of a bot decision against a human, already
+/// scaled to `[-1, 1]` (0 = break-even): a rate cell over results instead of
+/// hits, so the read is the recent average result itself. Cheap; call from
+/// the room actor after settlement.
+pub fn observe_result(game: Game, beans: bool, line: u8, user: Uuid, result: f64) {
+    if !result.is_finite() {
+        return;
+    }
+    average(game, beans, line, user, result.clamp(-1.0, 1.0), RATE_DECAY);
+}
+
+/// [`observe_result`] at `weight` (0..=4) times its step, for results that
+/// are rarer or say more than an ordinary one.
+pub fn observe_result_weighted(
+    game: Game,
+    beans: bool,
+    line: u8,
+    user: Uuid,
+    result: f64,
+    weight: f64,
+) {
+    if !(result.is_finite() && weight.is_finite()) {
+        return;
+    }
+    let decay = 1.0 - weight.clamp(0.0, 4.0) * (1.0 - RATE_DECAY);
+    average(game, beans, line, user, result.clamp(-1.0, 1.0), decay);
+}
+
 /// Decaying average of `signal` for a human's cell and, at a quarter of
 /// the weight, the population's.
 fn average(game: Game, beans: bool, line: u8, user: Uuid, signal: f64, decay: f64) {

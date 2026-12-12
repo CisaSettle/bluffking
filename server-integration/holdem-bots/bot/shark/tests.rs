@@ -57,6 +57,9 @@ pub(in crate::bot) fn opening<'a>(
             seats,
         },
         line_pressure: 0.0,
+        token_call_result: 0.0,
+        token_call: None,
+        call_feedback: Default::default(),
         open_pressure: 0.0,
     }
 }

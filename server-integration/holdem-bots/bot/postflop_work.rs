@@ -2,7 +2,8 @@
 //! processing and the advertised deadline never wait for a solver result.
 
 use super::{
-    multiway_river_model, river_model, terminal_range, turn_model, DecisionContext, OpponentModel,
+    adapt, call_results, multiway_river_model, river_model, terminal_range, turn_model,
+    DecisionContext, OpponentModel,
 };
 use engine::{PlayerAction, Street};
 use rand::rngs::StdRng;
@@ -47,6 +48,15 @@ pub(crate) struct Hand {
     // A seat which took its own river action outside the solved strategy
     // cannot resume that strategy at a later node of the same hand.
     river_off_policy: Vec<u8>,
+    // Each seat's first token-priced call of the hand, scored at settlement.
+    token_calls: Vec<adapt::TokenCall>,
+    // Players whose read already counted a turned-down call this hand.
+    token_passes: Vec<uuid::Uuid>,
+    // Each seat's first flop and first turn call of a human's wager without
+    // a hand, scored at settlement, and the (player, street) reads that
+    // already counted a turned-down call this hand.
+    scored_calls: Vec<call_results::ScoredCall>,
+    call_passes: Vec<(uuid::Uuid, Street)>,
 }
 
 enum Outcome<T> {
@@ -221,6 +231,55 @@ impl Hand {
             }
             Pending::Turn(mut recv, street) => Some(Policy::Turn(recv.try_recv().ok()??, street)),
         }
+    }
+
+    /// Keep `call` unless its seat already made a token-priced call this
+    /// hand: the first one's result covers everything after it.
+    pub(crate) fn note_token_call(&mut self, call: adapt::TokenCall) {
+        if !self.token_calls.iter().any(|c| c.seat == call.seat) {
+            self.token_calls.push(call);
+        }
+    }
+
+    /// Whether this is the hand's first token-priced call turned down
+    /// against `user`: several bots passing on one wager are one event.
+    pub(crate) fn note_token_pass(&mut self, user: uuid::Uuid) -> bool {
+        let first = !self.token_passes.contains(&user);
+        if first {
+            self.token_passes.push(user);
+        }
+        first
+    }
+
+    pub(crate) fn token_calls(&self) -> &[adapt::TokenCall] {
+        &self.token_calls
+    }
+
+    /// Keep `call` unless its seat already called on that street: the first
+    /// call's result covers the rest of the hand.
+    pub(crate) fn note_call(&mut self, call: call_results::ScoredCall) {
+        if !self
+            .scored_calls
+            .iter()
+            .any(|c| c.seat == call.seat && c.street == call.street)
+        {
+            self.scored_calls.push(call);
+        }
+    }
+
+    /// Whether this is the hand's first such call turned down against `user`
+    /// on `street`: several bots passing on one wager are one event.
+    pub(crate) fn note_call_pass(&mut self, user: uuid::Uuid, street: Street) -> bool {
+        let key = (user, street);
+        let first = !self.call_passes.contains(&key);
+        if first {
+            self.call_passes.push(key);
+        }
+        first
+    }
+
+    pub(crate) fn scored_calls(&self) -> &[call_results::ScoredCall] {
+        &self.scored_calls
     }
 
     pub(crate) fn record(&mut self, seat: u8, street: Street, source: &str) {

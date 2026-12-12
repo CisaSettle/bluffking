@@ -13,6 +13,7 @@ pub(crate) const AUTO_SHOW_CARDS: bool = true;
 
 pub mod adapt;
 mod all_in;
+pub mod call_results;
 pub mod commitment;
 pub mod learning;
 pub mod opening_read;
@@ -27,6 +28,7 @@ mod multiway_river_model;
 pub(crate) mod postflop_work;
 mod preflop_blueprint;
 pub mod river_bluffs;
+pub mod shove_read;
 pub(crate) mod river_model;
 mod shark;
 mod terminal;
@@ -618,6 +620,34 @@ pub struct DecisionContext<'a> {
     /// negative opens less without a hand, positive expects more folds.
     /// `0.0` leaves every decision unchanged.
     pub open_pressure: f64,
+
+    /// Average result of the bots' recent token-priced calls against the
+    /// human whose wager this bot faces, on this street
+    /// ([`adapt::token_call_result`]); negative raises the price of the next
+    /// one by as much. `0.0` leaves every decision unchanged.
+    pub token_call_result: f64,
+    /// Set by the decision when the side value of winning the pot turned its
+    /// fold into a call, or would have but for `token_call_result`. The
+    /// session scores the call ([`adapt::observe_token_call`]) or counts the
+    /// pass ([`adapt::observe_token_pass`]).
+    pub token_call: Option<TokenQuote>,
+
+    /// How the bots' own flop and turn calls of this human's wagers have
+    /// ended, and the call this decision made or turned down on them
+    /// ([`call_results`]). The default leaves every decision unchanged.
+    pub call_feedback: call_results::CallFeedback,
+}
+
+/// A call priced on the side value of winning the pot ([`DecisionContext::token_call`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenQuote {
+    /// The pot with the call in it plus the side value.
+    pub prize: f64,
+    /// The side value alone.
+    pub side: f64,
+    /// `false`: the price paid at the base margin and the player's earlier
+    /// results turned the call down.
+    pub called: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -811,6 +841,10 @@ pub struct OpponentStats {
     /// ([`river_bluffs`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) river_wager_bluffs: Option<[ShoveRead; 3]>,
+    /// What this player tabled after its flop and turn all-ins were called
+    /// ([`shove_read`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) called_shoves: Option<shove_read::ShoveReads>,
     /// The user whose cross-table profile is already folded into these reads
     /// (`bot::opponent_memory`). `None` until it loads; a different occupant
     /// never inherits it. Internal only: never sent to clients.
@@ -861,6 +895,7 @@ impl OpponentStats {
                 (Some(first), Some(last)) => Some(std::array::from_fn(|i| first[i].then(last[i]))),
                 (first, last) => last.or(first),
             },
+            called_shoves: shove_read::merged(earlier.called_shoves, self.called_shoves),
             hu100_open_jams: hu_jam::OpenJams::merged(
                 earlier.hu100_open_jams,
                 self.hu100_open_jams,
@@ -1076,7 +1111,11 @@ pub(crate) fn table_decision_with_postflop(
         .and_then(|policy| policy.decision(ctx.rng, opponents))
         .filter(|(action, _)| !read_overrules_fold(ctx, action))
     {
-        choice
+        let (action, source) = choice;
+        (
+            squid_defense::with_showdown_memo(|| call_results::review(ctx, action)),
+            source,
+        )
     } else {
         let proposed = match (ctx.persona, opponents) {
             (BotPersona::Shark, Some(model)) => decide_shark(ctx, model, &mut evidence),
@@ -1171,10 +1210,36 @@ fn review(
 ) -> PlayerAction {
     squid_defense::with_showdown_memo(|| {
         let action = commitment::discipline(ctx, action, opponents);
+        let folded = matches!(action, PlayerAction::Fold);
         let defended = squid_defense::defend(ctx, action.clone());
+        // A call without a hand is weighed once more on what such calls
+        // against this player have returned, whichever layer made it.
+        let defended = call_results::review(ctx, defended);
         let action = seven_deuce::open(ctx, action, defended);
         let action = squid_defense::attack(ctx, action, opponents);
-        adapt::restrain_open(ctx, action)
+        let action = adapt::restrain_open(ctx, action);
+        // A fold the side value turned into a call, or one it would have
+        // turned but for this player's earlier results: the session scores
+        // the call and counts the pass.
+        let called = matches!(action, PlayerAction::Call | PlayerAction::AllIn);
+        // A call that review turned down is neither a token call nor a pass
+        // on the token read.
+        let passed = matches!(action, PlayerAction::Fold)
+            && ctx.token_call_result < 0.0
+            && !ctx.call_feedback.note.is_some_and(|note| !note.called);
+        ctx.token_call = (folded && ctx.to_call.0 > 0 && (called || passed))
+            .then(|| {
+                let call = ctx.to_call.0.min(ctx.stack_chips);
+                squid_defense::call_quote(ctx, call)
+                    .filter(|q| called || q.pays(call, q.base_margin))
+            })
+            .flatten()
+            .map(|quote| TokenQuote {
+                prize: quote.prize,
+                side: quote.side,
+                called,
+            });
+        action
     })
 }
 

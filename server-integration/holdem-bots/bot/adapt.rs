@@ -64,6 +64,9 @@ const BIG_BET_BASE: u8 = 31;
 const BIG_RAISE_BASE: u8 = 34;
 const PREFLOP_DEEP_RERAISE: u8 = 37;
 const FOUR_BET_POT_OFFSET: u8 = 40;
+// 100–103: result cells of the bots' token-priced calls against a human's
+// wager, per street ([`observe_token_call`]).
+const TOKEN_CALL_BASE: u8 = 100;
 
 // Lines 128–226 are the corresponding human wagers from the small blind
 // when winning the main pot alone also wins other seats' planted chips.
@@ -337,6 +340,84 @@ pub fn facing_pressure(
 
 /// Pressure below this magnitude is treated as none.
 const DEAD_BAND: f64 = 0.05;
+
+/// A call a bot made only because winning the pot pays a side value (the
+/// squid token, a bounty, planted chips): its chip strategy folded. Public
+/// facts and the bot's own pricing at the moment of the call.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenCall {
+    pub seat: u8,
+    pub street: Street,
+    /// The human whose wager was called.
+    pub user: Uuid,
+    /// The bot's stack before the call.
+    pub stack_before: u32,
+    /// Everything the call played for: the pot with the call in it plus the
+    /// side value, as [`squid_defense`](super::squid_defense) priced them.
+    pub prize: f64,
+    /// The side value alone.
+    pub side: f64,
+}
+
+fn token_call_line(street: Street) -> u8 {
+    TOKEN_CALL_BASE
+        + match street {
+            Street::Preflop => 0,
+            Street::Flop => 1,
+            Street::Turn => 2,
+            Street::River => 3,
+        }
+}
+
+/// Record how a token-priced call ended for the bot: its chips from the call
+/// to the end of the hand (`end` less runout `luck`, against the stack it
+/// called from) plus the side value when it won the pot that pays it, as a
+/// share of what the call played for. The model that prices these calls
+/// credits a showdown share against a modelled range; what a call really
+/// returns against one player — later bets it cannot call, hands it pays off
+/// — only shows in results. Prod 2026-12-06..11: the bots called one
+/// player's 8 bb+ preflop raises 291 times with hands of the weaker half,
+/// won 18–27% of those pots where the model expected about a third, and
+/// lost 6,500 bb of chips on them.
+pub fn observe_token_call(beans: bool, call: &TokenCall, end: i64, luck: f64, won: bool) {
+    if !(call.prize.is_finite() && call.prize > 0.0 && call.side.is_finite()) {
+        return;
+    }
+    let chips = end as f64 - luck - f64::from(call.stack_before);
+    let value = chips + if won { call.side.max(0.0) } else { 0.0 };
+    crate::bot_adapt::observe_result(
+        Game::HoldemSquid,
+        beans,
+        token_call_line(call.street),
+        call.user,
+        value / call.prize,
+    );
+}
+
+/// Count a token-priced call the bots turned down because of this read: a
+/// break-even result, so the read fades by one step. Without it a player
+/// whose read stopped every such call would never be measured again; with
+/// it the bots come back to the call after a few dozen passes and keep it
+/// only if it stopped losing.
+pub fn observe_token_pass(beans: bool, street: Street, user: Uuid) {
+    crate::bot_adapt::observe_result(Game::HoldemSquid, beans, token_call_line(street), user, 0.0);
+}
+
+/// Average result of the bots' recent token-priced calls against `user`'s
+/// wagers on `street`, as a share of what those calls played for: negative
+/// when they lost. The player's own read, topped up by the population's for
+/// a player the bots have met little. `0.0` within the noise band.
+pub fn token_call_result(beans: bool, street: Street, user: Option<Uuid>) -> f64 {
+    let s = crate::bot_adapt::pressure(Game::HoldemSquid, beans, token_call_line(street), user);
+    if !s.is_finite() || s.abs() < TOKEN_CALL_NOISE {
+        0.0
+    } else {
+        s
+    }
+}
+
+/// A result read smaller than this is one call's worth of evidence.
+const TOKEN_CALL_NOISE: f64 = 0.03;
 
 /// One dealt human's settled chips.
 pub struct HumanResult {

@@ -628,6 +628,9 @@ mod tests {
                 seats: &seats,
             },
             line_pressure: 0.0,
+            token_call_result: 0.0,
+            token_call: None,
+            call_feedback: Default::default(),
             open_pressure: 0.0,
         };
         // BB covers SB. At 100BB effective, committing the last contested

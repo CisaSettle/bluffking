@@ -283,16 +283,48 @@ pub(super) fn call_field<'a>(
     })
 }
 
+/// What a call of side-value pot is priced at.
+pub(super) struct CallQuote {
+    /// Expected return of the call: pot share and side value, realised.
+    pub value: f64,
+    /// What the call plays for: the pot with the call in it plus the side
+    /// value.
+    pub prize: f64,
+    /// The side value of winning the pot, as counted on this street.
+    pub side: f64,
+    /// Share of the prize the value must clear above the call.
+    pub margin: f64,
+    /// The same without what this player's earlier results added.
+    pub base_margin: f64,
+}
+
+impl CallQuote {
+    pub(super) fn pays(&self, call: u32, margin: f64) -> bool {
+        self.value >= f64::from(call) + margin * self.prize
+    }
+}
+
+/// Margin added per unit of average loss of the earlier token-priced calls
+/// against this player (both as shares of the prize). Above one, so the
+/// margin keeps rising while the calls still made lose a fraction of it.
+const RESULT_GAIN: f64 = 3.0;
+
 /// Whether putting `call` more chips into this pot against the field facing
 /// the hero now is paid for by the showdown share and the side value of
 /// winning it ([`seven_deuce::win_bonus`]), with the estimation margin.
 pub(super) fn call_pays(ctx: &DecisionContext<'_>, call: u32) -> bool {
+    call_quote(ctx, call).is_some_and(|q| q.pays(call, q.margin))
+}
+
+/// The pricing of [`call_pays`]; `None` where no side value is in play or
+/// the field cannot be priced.
+pub(super) fn call_quote(ctx: &DecisionContext<'_>, call: u32) -> Option<CallQuote> {
     let bonus = seven_deuce::win_bonus(ctx);
     if !bonus.is_finite() || bonus <= 0.0 || !ctx.table.is_known() {
-        return false;
+        return None;
     }
     if call == 0 {
-        return false;
+        return None;
     }
     let live: Vec<&SeatPublic> = ctx
         .table
@@ -301,20 +333,15 @@ pub(super) fn call_pays(ctx: &DecisionContext<'_>, call: u32) -> bool {
         .filter(|s| s.seat != ctx.seat && !s.folded)
         .collect();
     if live.is_empty() {
-        return false;
+        return None;
     }
-    let Some(CallField {
+    let CallField {
         pot,
         aggressor,
         in_pot,
         unmodelled,
-    }) = call_field(ctx, &live, call)
-    else {
-        return false;
-    };
-    let Some((win, share)) = showdown(ctx, &in_pot, aggressor, None) else {
-        return false;
-    };
+    } = call_field(ctx, &live, call)?;
+    let (win, share) = showdown(ctx, &in_pot, aggressor, None)?;
     let street = street_index(ctx.street);
     let bonus = if street >= 2 {
         bonus.min(LATE_BONUS_POTS * pot)
@@ -340,10 +367,26 @@ pub(super) fn call_pays(ctx: &DecisionContext<'_>, call: u32) -> bool {
         REALISED[street] + (1.0 - REALISED[street]) * contest
     };
     let factor = WAITING_FACTOR.powi(unmodelled as i32) * realised;
-    let margin = MARGIN * (1.0 - MARGIN_EASED * contest);
+    // What these calls lost against this player's wagers so far is owed
+    // before the next one: the showdown share above is against a modelled
+    // range and credits no later betting, and only results show how far it
+    // overstates a call against one player. Calls that break even or win
+    // leave the margin alone, so it settles where they stop losing.
+    let learned = if ctx.token_call_result.is_finite() {
+        (-RESULT_GAIN * ctx.token_call_result).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let base_margin = MARGIN * (1.0 - MARGIN_EASED * contest);
+    let margin = base_margin + learned;
     // Chops earn a pot share but no token.
-    let value = factor * (share * pot + win * bonus);
-    value >= f64::from(call) + margin * (pot + bonus)
+    Some(CallQuote {
+        value: factor * (share * pot + win * bonus),
+        prize: pot + bonus,
+        side: bonus,
+        margin,
+        base_margin,
+    })
 }
 
 /// A squid stab bets one of the Shark's own recognisable pot fractions, so an

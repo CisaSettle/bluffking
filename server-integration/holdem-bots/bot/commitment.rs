@@ -180,7 +180,7 @@ fn ask(risk: f64, bb: f64, s: f64) -> f64 {
 /// Share of the showdown chance a continue realises with `behind` chips left
 /// to bet into a pot of `pot` on later streets, for a hand best `share` of
 /// the time.
-fn realised(street: usize, behind: f64, pot: f64, closed: bool, share: f64) -> f64 {
+pub(super) fn realised(street: usize, behind: f64, pot: f64, closed: bool, share: f64) -> f64 {
     if closed || behind <= 0.0 || pot <= 0.0 {
         return 1.0;
     }

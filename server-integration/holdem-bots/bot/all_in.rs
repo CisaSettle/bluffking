@@ -188,6 +188,7 @@ const MODEL_DOUBT: f64 = 0.10;
 /// percentile (`mid`). `draws` is the part of each of those two bands that
 /// holds a strong draw (eight or more outs); a band without such combos gives
 /// its whole share to the rest.
+#[derive(Clone, Copy)]
 struct ShoveFloor {
     air: f64,
     mid: f64,
@@ -219,6 +220,38 @@ const TURN_SHOVE: ShoveFloor = ShoveFloor {
     air: 0.35,
     mid: 0.37,
     draws: [0.28, 0.23],
+    size_discount: false,
+};
+
+/// The turn shoves that went over a wager instead of opening the betting
+/// (197 of 694, prod 2026-12-01..11): 27% below the median (34% of them
+/// strong draws), 29% in between (26% draws), 44% above, against 36/36/29%
+/// for the ones that opened it, which [`TURN_SHOVE`] matches.
+const TURN_RESHOVE: ShoveFloor = ShoveFloor {
+    air: 0.27,
+    mid: 0.29,
+    draws: [0.34, 0.26],
+    size_discount: false,
+};
+
+/// Measured on 596 prod human flop shoves made with one opponent left
+/// (2026-12-01..11), the same split in both halves of the sample. Opening
+/// the betting (396): 38% below the median (14% of them strong draws), 35%
+/// in between (3% draws), 27% above. Over a wager (200): 35% (28% draws),
+/// 32% (16% draws), 33% above. Without a floor the top-quarter shove read
+/// had the Shark fold 56% of the time to a heads-up flop shove; the folds
+/// the floors turn into calls held 50% equity against the shover's actual
+/// cards where 36% broke even.
+const FLOP_SHOVE: ShoveFloor = ShoveFloor {
+    air: 0.38,
+    mid: 0.35,
+    draws: [0.14, 0.03],
+    size_discount: false,
+};
+const FLOP_RESHOVE: ShoveFloor = ShoveFloor {
+    air: 0.35,
+    mid: 0.32,
+    draws: [0.28, 0.16],
     size_discount: false,
 };
 
@@ -373,17 +406,46 @@ fn pools(
             let facing_wager = history.iter().rposition(|a| {
                 a.street == ctx.street && Some(a.seat) == ctx.last_aggressor_seat && a.increased_bet
             });
-            // A turn shove takes its floor only when it leaves this player
-            // heads-up with the shover; multiway pots keep the narrowed range.
+            // A flop or turn shove takes its floor only when it leaves this
+            // player heads-up with the shover; multiway pots keep the narrowed
+            // range.
             let shoved_now = seat.all_in
                 && last
                     .is_some_and(|i| history[i].increased_bet && history[i].street == ctx.street);
+            let heads_up = ctx.table.live_opponents(ctx.seat) == Some(1);
+            let over_wager = last.is_some_and(|i| history[i].to_call_before > 0);
             let shove_floor = match ctx.street {
                 _ if !shoved_now => None,
-                Street::River => Some(&RIVER_SHOVE),
-                Street::Turn if ctx.table.live_opponents(ctx.seat) == Some(1) => Some(&TURN_SHOVE),
+                Street::River => Some(RIVER_SHOVE),
+                Street::Turn if heads_up && over_wager => Some(TURN_RESHOVE),
+                Street::Turn if heads_up => Some(TURN_SHOVE),
+                Street::Flop if heads_up && over_wager => Some(FLOP_RESHOVE),
+                Street::Flop if heads_up => Some(FLOP_SHOVE),
                 _ => None,
             };
+            // The population bands are a prior: what this player tabled after
+            // called shoves in the same situation moves them, either way
+            // ([`shove_read`]).
+            let stats = model.by_seat.get(&seat.seat);
+            let shove_floor = shove_floor.map(|floor| {
+                let read = shove_read::bands(
+                    stats,
+                    ctx.street,
+                    over_wager,
+                    shove_read::Bands {
+                        air: floor.air,
+                        mid: floor.mid,
+                        draws: floor.draws,
+                    },
+                );
+                ShoveFloor {
+                    air: read.air,
+                    mid: read.mid,
+                    draws: read.draws,
+                    ..floor
+                }
+            });
+            let shove_floor = shove_floor.as_ref();
             for (index, a) in history
                 .iter()
                 .enumerate()
@@ -483,6 +545,13 @@ fn pools(
                     ctx.line_pressure
                 } else {
                     0.0
+                };
+                // Shoves that were called and held value are in the tabled
+                // read already; pots the shove took uncontested are not.
+                let pressure = if pressure < 0.0 {
+                    pressure * shove_read::pressure_left(stats, ctx.street, over_wager)
+                } else {
+                    pressure
                 };
                 let shove = &history[last.expect("a shove has a last wager")];
                 let raise = shove.amount.saturating_sub(shove.to_call_before);
