@@ -21,6 +21,7 @@
 //! | 34–36 | flop/turn/river big raise over a wager, in big blinds |
 //! | 37 | preflop 4-bet or later, not all-in |
 //! | 40 + postflop line | same postflop wager in a 4-bet or larger pot |
+//! | 110–116 | the human's answers to a bot's raise or preflop all-in ([`RaiseRead`]) |
 //!
 //! A big wager is read twice: under its pot-fraction line and under the big
 //! line of its street. Pot fractions pool a half-pot bet of 5 bb with one of
@@ -67,6 +68,14 @@ const FOUR_BET_POT_OFFSET: u8 = 40;
 // 100–103: result cells of the bots' token-priced calls against a human's
 // wager, per street ([`observe_token_call`]).
 const TOKEN_CALL_BASE: u8 = 100;
+// 110–112: how a human answers a bot's flop/turn/river raise over the human's
+// own wager — folds above the share the bots assume for a raise of that size
+// ([`raise_fold_prior`]); 113–115: re-raises above [`RERAISE_PRIOR`]; 116:
+// folds to a bot's preflop all-in above [`shove_fold_prior`]
+// ([`observe_raise_responses`]).
+const RAISE_FOLD_BASE: u8 = 110;
+const RAISE_RERAISE_BASE: u8 = 113;
+const SHOVE_FOLD: u8 = 116;
 
 // Lines 128–226 are the corresponding human wagers from the small blind
 // when winning the main pot alone also wins other seats' planted chips.
@@ -638,6 +647,7 @@ pub fn observe_hand(
     let (_, big_blind) = blinds;
     let humans: Vec<HumanResult> = humans.into_iter().collect();
     observe_openings(beans, &bot_squid, big_blind, streets, dealt, &humans, bots);
+    observe_raise_responses(beans, &bot_squid, streets, dealt, &humans);
     let bb = f64::from(big_blind.max(1));
     let four_bet_pot = streets
         .iter()
@@ -792,6 +802,191 @@ pub fn observe_hand(
                         outcome,
                     });
                 }
+            }
+        }
+    }
+}
+
+/// Share of its range a player gives up to a raise of `raise` more chips
+/// when calling would make the pot `pot`. Measured on 2,133 bot raises over
+/// a human's postflop wager (prod 2026-12-01..11, 515 players): humans fold
+/// about half as often as the price the raise lays (8% to a raise of a
+/// quarter of that pot, 17–21% to half, 20% to a whole one) and no more
+/// often to anything larger (9–24%); they raised again 28–33% of the time
+/// at the usual sizes. The bots had priced every raise as folding out half
+/// of the range.
+pub fn raise_fold_prior(raise: f64, pot: f64) -> f64 {
+    if !(raise.is_finite() && pot.is_finite()) || raise <= 0.0 || pot < 0.0 {
+        return 0.0;
+    }
+    (RAISE_FOLD_SCALE * raise / (pot + raise)).min(RAISE_FOLD_CAP)
+}
+
+/// Folds to a raise as a share of the raise's price, and their most; see
+/// [`raise_fold_prior`].
+const RAISE_FOLD_SCALE: f64 = 0.50;
+const RAISE_FOLD_CAP: f64 = 0.22;
+/// Share of the answers to a raise with chips behind that raise again.
+pub const RERAISE_PRIOR: f64 = 0.25;
+
+/// Share of hands each of `opponents` players folds to a preflop all-in at
+/// the wider of the two calling widths a shove for a side prize is priced
+/// at ([`super::mushroom::shove`]).
+pub fn shove_fold_prior(opponents: usize) -> f64 {
+    1.0 - SHOVE_CALL_WIDTH / (opponents.max(1) as f64).sqrt()
+}
+
+/// Calling width of a lone opponent of a preflop all-in in that pricing.
+pub(super) const SHOVE_CALL_WIDTH: f64 = 0.60;
+
+/// How one human has answered the bots' own raises, as differences from
+/// what the bots assume (zero = as assumed; no history, a bot, tournaments).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RaiseRead {
+    /// Folds to a raise over the human's wager on this street, above
+    /// [`raise_fold_prior`].
+    pub fold: f64,
+    /// Re-raises of such a raise, above [`RERAISE_PRIOR`].
+    pub reraise: f64,
+    /// Folds to a preflop all-in, above [`shove_fold_prior`].
+    pub shove_fold: f64,
+}
+
+/// The read of `user`'s answers to the bots' raises on `street`: the
+/// player's own, topped up by the population's. O(1), no I/O.
+pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) -> RaiseRead {
+    let read = |line| {
+        let s = crate::bot_adapt::pressure(game(squid), beans, line, user);
+        if s.is_finite() && s.abs() >= RESPONSE_DEAD_BAND {
+            s
+        } else {
+            0.0
+        }
+    };
+    match postflop_index(street) {
+        Some(i) => RaiseRead {
+            fold: read(RAISE_FOLD_BASE + i),
+            reraise: read(RAISE_RERAISE_BASE + i),
+            shove_fold: 0.0,
+        },
+        None => RaiseRead {
+            shove_fold: read(SHOVE_FOLD),
+            ..RaiseRead::default()
+        },
+    }
+}
+
+/// A response read below this magnitude is one answer or less: none.
+const RESPONSE_DEAD_BAND: f64 = 0.03;
+
+fn postflop_index(street: Street) -> Option<u8> {
+    match street {
+        Street::Preflop => None,
+        Street::Flop => Some(0),
+        Street::Turn => Some(1),
+        Street::River => Some(2),
+    }
+}
+
+/// A frequency the bots assume, moved by a response read of it and kept a
+/// frequency.
+pub(super) fn read_share(prior: f64, excess: f64) -> f64 {
+    let excess = if excess.is_finite() { excess } else { 0.0 };
+    (prior + excess).clamp(0.0, 1.0)
+}
+
+/// Each human's answer to a bot's raise over the human's own postflop wager
+/// (fold, call or raise again, with nobody raising in between), and to a
+/// bot's preflop all-in. The bots priced their raises as if every player
+/// folded half of its range to any of them; a player who folds a fifth of
+/// the time and raises again a third of the time was raised with draws and
+/// weak pairs for whole deep stacks (prod 2026-11-26..12-11, one player:
+/// 2 folds to 19 heads-up flop raises, 5 to 16 on the turn).
+pub(super) fn observe_raise_responses(
+    beans: bool,
+    bot_squid: &impl Fn(PlayerId) -> Option<bool>,
+    streets: &[(Street, Vec<StreetActionFact>)],
+    dealt: &[PlayerId],
+    humans: &[HumanResult],
+) {
+    let user = |p: PlayerId| humans.iter().find(|h| h.player == p).map(|h| h.user);
+    let mut folded: HashSet<PlayerId> = HashSet::new();
+    for (street, facts) in streets {
+        for (i, f) in facts.iter().enumerate() {
+            if f.action == PlayerAction::Fold {
+                folded.insert(f.player_id);
+            }
+            let Some(squid) = bot_squid(f.player_id).filter(|_| f.increased_bet) else {
+                continue;
+            };
+            // Answers to this wager end where somebody raises it.
+            let after = &facts[i + 1..];
+            let direct = after
+                .iter()
+                .position(|g| g.increased_bet)
+                .map_or(after, |raise| &after[..=raise]);
+            let Some(street_index) = postflop_index(*street) else {
+                if f.stack_after != engine::Chips::ZERO {
+                    continue;
+                }
+                let opponents = dealt
+                    .iter()
+                    .filter(|p| **p != f.player_id && !folded.contains(p))
+                    .count();
+                let prior = shove_fold_prior(opponents);
+                let mut seen = HashSet::new();
+                for g in direct {
+                    let Some(user) = user(g.player_id).filter(|_| seen.insert(g.player_id)) else {
+                        continue;
+                    };
+                    let fold = f64::from(u8::from(g.action == PlayerAction::Fold));
+                    crate::bot_adapt::observe_response(
+                        game(squid),
+                        beans,
+                        SHOVE_FOLD,
+                        user,
+                        fold - prior,
+                    );
+                }
+                continue;
+            };
+            if f.to_call_before.0 == 0 {
+                continue;
+            }
+            let Some(raised) = facts[..i].iter().rev().find(|g| g.increased_bet) else {
+                continue;
+            };
+            // An all-in bettor has no answer left to give.
+            let Some(user) = user(raised.player_id).filter(|_| raised.stack_after.0 > 0) else {
+                continue;
+            };
+            let Some(answer) = direct.iter().find(|g| g.player_id == raised.player_id) else {
+                continue;
+            };
+            let raise = f
+                .amount
+                .0
+                .saturating_sub(f.to_call_before.0)
+                .min(raised.stack_after.0);
+            let pot = f.pot_before.0.saturating_add(f.to_call_before.0);
+            let fold = f64::from(u8::from(answer.action == PlayerAction::Fold));
+            crate::bot_adapt::observe_response(
+                game(squid),
+                beans,
+                RAISE_FOLD_BASE + street_index,
+                user,
+                fold - raise_fold_prior(f64::from(raise), f64::from(pot)),
+            );
+            // Only a raise that left chips behind can be raised again.
+            if f.stack_after.0 > 0 && raise < raised.stack_after.0 {
+                let again = f64::from(u8::from(answer.increased_bet));
+                crate::bot_adapt::observe_response(
+                    game(squid),
+                    beans,
+                    RAISE_RERAISE_BASE + street_index,
+                    user,
+                    again - RERAISE_PRIOR,
+                );
             }
         }
     }

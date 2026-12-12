@@ -21,9 +21,18 @@
 //!   chance realised the deeper the stack behind a hand that is rarely best,
 //!   and more asked for every re-raise the pot has already seen;
 //! * an opening bet or a raise by a hand that is ahead of the ranges in the
-//!   pot is a value bet and is left alone; any other must pay through the
-//!   folds it can expect, where the player who raised on the previous street
-//!   folds half as often as its usual share.
+//!   pot (a raise: also of the part of them that continues against it, by
+//!   a margin that grows with the chips it commits) is a value bet and is
+//!   left alone; any other must pay through the folds it can expect, where
+//!   the player who raised on the previous street folds half as often as its
+//!   usual share;
+//! * a raise is priced by its size: the player it is made over folds the
+//!   share a raise of that many pots has been folding out
+//!   ([`adapt::raise_fold_prior`]) moved by how this player has answered the
+//!   bots' raises ([`adapt::RaiseRead`]), continues with the strongest rest
+//!   of its range, and raises again part of the time. A raise several times
+//!   the pot is called by little that it beats, so at 300 big blinds deep it
+//!   needs a hand for the stack and not for the pot.
 //!
 //! The review follows the online read of the line faced
 //! ([`adapt::facing_pressure`], which reads a big wager on its own line): a
@@ -35,8 +44,10 @@
 //! Inputs are the bot's own cards, the board, public stacks and actions and
 //! the public reads; no opponent card and no action-RNG draw. Below the size
 //! threshold, without the public history (tournaments, self-play), preflop
-//! raises, and an all-in the Shark already priced exactly are returned
-//! unchanged.
+//! raises, and the answer to an opponent's all-in the Shark already priced
+//! exactly are returned unchanged. A shove the Shark priced as if a bettor
+//! with chips behind were already all-in is reviewed like any other raise:
+//! that bettor can still fold everything the shove beats.
 
 use super::squid_defense::{call_field, showdown, CallField, SquidRead, MAX_FIELD, WAITING_FACTOR};
 use super::*;
@@ -65,6 +76,9 @@ const DEEP_DISCOUNT: [f64; 4] = [0.30, 0.30, 0.20, 0.0];
 /// range of one opponent is a value bet and is never reviewed further;
 /// against more opponents see [`value_share`].
 const VALUE_SHARE: f64 = 0.50;
+/// Share of the pot against what continues past a raise that makes it a
+/// value raise at any size and after any number of re-raises.
+const VALUE_SHARE_SURE: f64 = 0.80;
 /// Added to the ask's factor per re-raise on the street; see [`reraised`].
 const RERAISE_ASK: f64 = 0.20;
 /// Share of its usual fold share to an opening bet kept by the player who
@@ -74,10 +88,11 @@ const INITIATIVE_FOLD: f64 = 0.50;
 /// The token of a squid round, with any 7-2 bounty, counts for at most this
 /// many pots here: a big pot is decided by its chips.
 const BONUS_POTS: f64 = 1.0;
-/// Share of its range the player a raise is made over continues with at a
-/// neutral read, and how far a fully positive / negative read moves it.
-const RAISE_CONTINUES: f64 = 0.50;
+/// How far a fully positive / negative online read of the line a raise is
+/// made over moves the share of its range that player continues with, and
+/// the least of it that does.
 const RAISE_CONTINUES_SWING: (f64, f64) = (0.20, 0.30);
+const RAISE_CONTINUES_MIN: f64 = 0.05;
 /// Share of the answers to an opening bet that raise it off the pot.
 const BET_RAISED: f64 = 0.15;
 /// Prior fold share to an opening bet when a read is unusable.
@@ -91,11 +106,25 @@ pub(super) fn discipline(
 ) -> PlayerAction {
     if ctx.squid_defense.history.is_none()
         || !ctx.table.is_known()
-        || ctx.all_in_evidence.is_some()
         || ctx.big_blind == 0
         || ctx.stack_chips == 0
     {
         return action;
+    }
+    // The answer to a real all-in was priced exactly against it, and so was
+    // a call. A shove over a bettor who still has chips behind was priced as
+    // a call of that bettor's whole stack: it is reviewed as the raise it is.
+    if ctx.all_in_evidence.is_some() {
+        let facing_all_in = ctx
+            .table
+            .seats
+            .iter()
+            .any(|s| s.seat != ctx.seat && !s.folded && s.all_in);
+        let raises = matches!(action, PlayerAction::AllIn | PlayerAction::Raise { .. })
+            && ctx.stack_chips > ctx.to_call.0;
+        if facing_all_in || !raises {
+            return action;
+        }
     }
     let committed = ctx.committed_this_street.0;
     let call = ctx.to_call.0.min(ctx.stack_chips);
@@ -293,13 +322,13 @@ fn opening_bet_pays(
     let Some((win, share)) = showdown(ctx, &field, None, None) else {
         return true;
     };
-    if share >= value_share(field.len()) {
-        return true;
-    }
     let continues: Vec<f64> = folds.iter().map(|f| 1.0 - f).collect();
     let Some((called_win, called_share)) = showdown(ctx, &field, None, Some(&continues)) else {
         return true;
     };
+    if share >= value_share(field.len()) {
+        return true;
+    }
     let pot = f64::from(ctx.pot.0);
     let b = f64::from(bet);
     let token = bonus(ctx, pot);
@@ -340,17 +369,39 @@ fn raise_pays(
     } else {
         0.0
     };
+    let pot = f64::from(ctx.pot.0);
+    // What the raise adds to the wager faced, as far as the player it is
+    // made over can match it, and the pot that player would be calling into.
+    let more = f64::from(risk.saturating_sub(call));
+    let cover = field
+        .iter()
+        .map(|seat| f64::from(seat.stack))
+        .fold(0.0, f64::max);
+    let more = more.min(cover);
+    let behind_them = field
+        .iter()
+        .find(|seat| Some(seat.seat) == aggressor)
+        .map_or(0.0, |seat| f64::from(seat.stack));
+    let risk = f64::from(call) + more;
+    let raised = aggressor
+        .map(|seat| read(ctx, seat).raise)
+        .unwrap_or_default();
     let continues: Vec<f64> = field
         .iter()
         .map(|seat| {
             if seat.all_in {
                 1.0
             } else if Some(seat.seat) == aggressor {
-                if s > 0.0 {
-                    RAISE_CONTINUES - RAISE_CONTINUES_SWING.0 * s
+                let fold = adapt::read_share(
+                    adapt::raise_fold_prior(more, pot + f64::from(call)),
+                    raised.fold,
+                );
+                let swing = if s > 0.0 {
+                    RAISE_CONTINUES_SWING.0
                 } else {
-                    RAISE_CONTINUES - RAISE_CONTINUES_SWING.1 * s
-                }
+                    RAISE_CONTINUES_SWING.1
+                };
+                (1.0 - fold - swing * s).clamp(RAISE_CONTINUES_MIN, 1.0)
             } else {
                 let fold = read(ctx, seat.seat).folds[street - 1];
                 1.0 - if fold.is_finite() {
@@ -361,19 +412,26 @@ fn raise_pays(
             }
         })
         .collect();
-    match showdown(ctx, &field, aggressor, None) {
-        Some((_, share)) if share < value_share(field.len()) => {}
-        _ => return true,
-    }
+    let Some((_, share)) = showdown(ctx, &field, aggressor, None) else {
+        return true;
+    };
     let fold: f64 = continues.iter().map(|c| 1.0 - c).product();
     let Some((called_win, called_share)) = showdown(ctx, &field, aggressor, Some(&continues))
     else {
         return true;
     };
-    let pot = f64::from(ctx.pot.0);
-    let risk = f64::from(risk);
+    // A value raise is ahead of what is in the pot and, by the margin its
+    // size and the re-raises already in ask for, of what stays in it: the
+    // range model narrows a raiser once, so one pair is "ahead" of a
+    // check-raise for 100 big blinds as it is for 10.
+    let bb = f64::from(ctx.big_blind);
+    let value = value_share(field.len());
+    let margin = (value * ask(risk, bb, s) * reraised(ctx)).min(VALUE_SHARE_SURE.max(value));
+    if share >= value && called_share >= margin {
+        return true;
+    }
     // One opponent matches the raise; further callers only add dead money.
-    let final_pot = pot + risk + (risk - f64::from(call));
+    let final_pot = pot + risk + more;
     let token = bonus(ctx, final_pot);
     let behind = f64::from(ctx.stack_chips) - risk;
     let after = realised(
@@ -387,9 +445,16 @@ fn raise_pays(
     // size (never less than their face value) and of the re-raises already
     // in, so the chips it risks are never priced more leniently than a
     // call's; its fold equity is the only extra credit.
-    let bb = f64::from(ctx.big_blind);
     let price = risk * ask(risk, bb, s).max(1.0) * reraised(ctx);
     let called = after * (called_share * final_pot + called_win * token) - price;
-    let raise = fold * (pot + token) + (1.0 - fold) * called;
+    // With chips left on both sides part of the answers raise again, and a
+    // hand that is not a value raise gives the raise up to that.
+    let again = if behind > 0.0 && behind_them > more {
+        adapt::read_share(adapt::RERAISE_PRIOR, raised.reraise)
+    } else {
+        0.0
+    };
+    let answered = (1.0 - again) * called - again * risk;
+    let raise = fold * (pot + token) + (1.0 - fold) * answered;
     raise >= call_edge
 }

@@ -67,6 +67,9 @@ pub struct SquidRead {
     pub opening: OpeningReads,
     /// What the player's called river wagers tabled ([`super::river_bluffs`]).
     pub river_bluffs: Option<[ShoveRead; 3]>,
+    /// How the player has answered the bots' own raises on this street and
+    /// preflop all-ins ([`adapt::RaiseRead`]); the default is no read.
+    pub raise: adapt::RaiseRead,
 }
 
 /// Prior preflop width before enough public VPIP evidence exists.
@@ -88,6 +91,7 @@ impl SquidRead {
             open_pressure: 0.0,
             opening: OpeningReads::default(),
             river_bluffs: None,
+            raise: adapt::RaiseRead::default(),
         }
     }
 
@@ -161,6 +165,7 @@ impl SquidRead {
             width: smooth(stats.vpip_hands, stats.hands, DEFAULT_WIDTH, 0.05),
             opening: stats.opening_bets,
             river_bluffs: stats.river_wager_bluffs,
+            raise: adapt::RaiseRead::default(),
             aggression: smooth(
                 stats.aggressive_actions,
                 stats.postflop_actions,

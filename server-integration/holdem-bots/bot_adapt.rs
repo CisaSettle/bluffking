@@ -351,6 +351,30 @@ pub fn observe_result_weighted(
     average(game, beans, line, user, result.clamp(-1.0, 1.0), decay);
 }
 
+/// Per-event decay of a response cell: a memory of about ten decisions. A
+/// human answers a bot's raise a few times an evening, so the read has to
+/// form on that few.
+const RESPONSE_DECAY: f64 = 0.90;
+
+/// Record how one answer of a human to a bot's wager differed from what the
+/// bots assume: `excess` = 1 or 0 for the answer taken minus the assumed
+/// frequency of it. The cell is the recent average of that difference, so
+/// adding it to the assumed frequency gives the human's own. Cheap; call
+/// from the room actor after settlement.
+pub fn observe_response(game: Game, beans: bool, line: u8, user: Uuid, excess: f64) {
+    if !excess.is_finite() {
+        return;
+    }
+    average(
+        game,
+        beans,
+        line,
+        user,
+        excess.clamp(-1.0, 1.0),
+        RESPONSE_DECAY,
+    );
+}
+
 /// Decaying average of `signal` for a human's cell and, at a quarter of
 /// the weight, the population's.
 fn average(game: Game, beans: bool, line: u8, user: Uuid, signal: f64, decay: f64) {
