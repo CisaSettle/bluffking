@@ -12,6 +12,8 @@
 //! not shuffle, exchange key shares or participate in threshold decryption.
 
 mod authorization;
+#[cfg(test)]
+mod privacy_tests;
 pub use authorization::worker_verifying_key;
 
 use crate::auth::constant_time::constant_time_eq;
@@ -43,10 +45,13 @@ use uuid::Uuid;
 
 const INTERNAL_TOKEN_HEADER: &str = "x-sealed-dealer-token";
 const DEALER_REQUEST_ATTEMPTS: usize = 3;
-/// A seated human keeps one socket open across hands, so this bounds seated
-/// humans on the dealer, not deals per second.
-/// Allow 10,000 active human seats with room for transient reconnects.
-const MAX_HOLE_CONNECTIONS: usize = 16_384;
+/// Each human can hold a dealer socket across hands. Include the same return
+/// reserve as the room listener. Keep headroom for direct ticket requests and
+/// sockets awaiting their first ticket on small installations.
+fn hole_connection_limit(cfg: &crate::admission::AdmissionConfig) -> usize {
+    (cfg.max_ws_connections + cfg.ws_returning_reserve).max(16_384)
+}
+
 /// A new socket must present its first ticket within this.
 const HOLE_DELIVERY_TIMEOUT: Duration = Duration::from_secs(5);
 /// A socket with no VALID ticket for this long closes; the client reopens it
@@ -985,6 +990,12 @@ async fn delete_hand(
 
 async fn hole_ws(State(state): State<WorkerState>, ws: WebSocketUpgrade) -> impl IntoResponse {
     let Ok(permit) = state.hole_connections.clone().try_acquire_owned() else {
+        static REFUSED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let refused = REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if refused.is_power_of_two() {
+            let limit = hole_connection_limit(crate::admission::global_admission_config());
+            tracing::warn!(refused, limit, "sealed_dealer_connection_limit");
+        }
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     ws.max_message_size(512)
@@ -1172,7 +1183,9 @@ pub async fn run_worker(
         internal_token: Arc::from(internal_token),
         hands: Arc::new(RwLock::new(HandTable::default())),
         commits: Arc::new(RwLock::new(HashMap::new())),
-        hole_connections: Arc::new(Semaphore::new(MAX_HOLE_CONNECTIONS)),
+        hole_connections: Arc::new(Semaphore::new(hole_connection_limit(
+            crate::admission::global_admission_config(),
+        ))),
     };
     let app = worker_router(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -1902,5 +1915,27 @@ mod insurance_tests {
         let quote = hand.insurance_outs(&[0, 1], &[0, 1, 2]).unwrap();
         assert_eq!(quote.outs.len(), 7);
         assert!(!quote.outs.contains(&id("2c")));
+    }
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+    use crate::admission::AdmissionConfig;
+
+    #[test]
+    fn dealer_covers_admitted_players_and_returns_and_stays_bounded() {
+        assert_eq!(hole_connection_limit(&AdmissionConfig::default()), 16_384);
+        let config = AdmissionConfig {
+            max_ws_connections: 100_000,
+            ws_returning_reserve: 1024,
+            ..Default::default()
+        };
+        let sockets = Semaphore::new(hole_connection_limit(&config));
+        let players = sockets.try_acquire_many(100_000).unwrap();
+        let _returning = sockets.try_acquire_many(1024).unwrap();
+        assert!(sockets.try_acquire().is_err());
+        drop(players);
+        assert_eq!(sockets.available_permits(), 100_000);
     }
 }

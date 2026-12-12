@@ -123,52 +123,74 @@ pub(super) fn mask(h: HoleCards) -> u64 {
     card_bit(h.card1) | card_bit(h.card2)
 }
 
-fn range_width(ctx: &DecisionContext<'_>, model: &OpponentModel<'_>, seat: &SeatPublic) -> f64 {
+/// For a deep preflop re-shove, start at the chart's raise depth.
+/// A raise beyond the pot after calling uses the next tighter chart.
+/// Cap the wager at the stack the responder can contest.
+fn deep_reshove_prior(ctx: &DecisionContext<'_>, index: usize) -> Option<f64> {
+    let history = ctx.public_history?;
+    let a = &history[index];
+    if ctx.street != Street::Preflop || !a.full_raise || ctx.big_blind == 0 {
+        return None;
+    }
+    let effective = a
+        .committed_to
+        .min(ctx.committed_this_street.0.saturating_add(ctx.stack_chips));
+    let prior = history[..index].iter().filter(|x| x.full_raise).count();
+    if prior == 0 || effective <= ctx.big_blind.saturating_mul(200) {
+        return None;
+    }
+    let before = a.committed_to.saturating_sub(a.amount);
+    let raise = effective
+        .saturating_sub(before)
+        .saturating_sub(a.to_call_before);
+    let over = raise > a.pot_before.saturating_add(a.to_call_before);
+    Some(preflop::raiser_width(ctx, prior + 1 + usize::from(over)))
+}
+
+fn range_width(
+    ctx: &DecisionContext<'_>,
+    model: &OpponentModel<'_>,
+    seat: &SeatPublic,
+    index: usize,
+    prior: Option<f64>,
+) -> f64 {
     let history = ctx.public_history.unwrap_or_default();
-    let attack = history
-        .iter()
-        .rposition(|a| a.seat == seat.seat)
-        .filter(|&i| history[i].increased_bet);
-    let mut width: f64 = if ctx.street == Street::Preflop {
+    let a = &history[index];
+    let mut width = prior.unwrap_or(if ctx.street == Street::Preflop {
         0.12
     } else {
         0.25
-    };
-    if seat.all_in {
-        if let Some(index) = attack {
-            let a = &history[index];
-            // An earlier-street shove stays an earlier-street read.
-            let actions = history[..index]
-                .iter()
-                .filter(|x| x.street == a.street)
-                .map(|x| {
-                    (
-                        x.seat,
-                        if x.full_raise {
-                            x.action.clone()
-                        } else if x.is_call_like() || x.increased_bet {
-                            PlayerAction::Call
-                        } else {
-                            x.action.clone()
-                        },
-                    )
-                });
-            if let Some(bucket) = all_in_context(
-                a.street,
-                a.committed_to,
-                ctx.big_blind,
-                ctx.has_straddle,
-                seat.seat,
-                actions,
-            ) {
-                if let Some(stats) = model.by_seat.get(&seat.seat) {
-                    // Four observations can start cautious adaptation; the Wilson
-                    // lower bound still shrinks sparse frequencies substantially.
-                    let read = stats.all_in_reads[bucket / 32][bucket % 32];
-                    if let Some(frequency) = read.lower_frequency(4) {
-                        width = width.max(frequency);
-                    }
-                }
+    });
+    // An earlier-street shove stays an earlier-street read.
+    let actions = history[..index]
+        .iter()
+        .filter(|x| x.street == a.street)
+        .map(|x| {
+            (
+                x.seat,
+                if x.full_raise {
+                    x.action.clone()
+                } else if x.is_call_like() || x.increased_bet {
+                    PlayerAction::Call
+                } else {
+                    x.action.clone()
+                },
+            )
+        });
+    if let Some(bucket) = all_in_context(
+        a.street,
+        a.committed_to,
+        ctx.big_blind,
+        ctx.has_straddle,
+        seat.seat,
+        actions,
+    ) {
+        if let Some(stats) = model.by_seat.get(&seat.seat) {
+            // Four observations can start cautious adaptation; the Wilson
+            // lower bound still shrinks sparse frequencies substantially.
+            let read = stats.all_in_reads[bucket / 32][bucket % 32];
+            if let Some(frequency) = read.lower_frequency(4) {
+                width = width.max(frequency);
             }
         }
     }
@@ -381,7 +403,6 @@ fn pools(
             }) {
                 return postflop_folder(ctx, seat.seat, native, deck);
             }
-            let width = range_width(ctx, model, seat);
             let mut weights: Vec<f64> = combos
                 .iter()
                 .map(|&h| reach.and_then(|r| r.weight(seat.seat, h)).unwrap_or(1.0))
@@ -455,8 +476,11 @@ fn pools(
                     continue;
                 }
                 let terminal_shove = seat.all_in && a.increased_bet && Some(index) == last;
+                let deep = terminal_shove
+                    .then(|| deep_reshove_prior(ctx, index))
+                    .flatten();
                 let fraction = if terminal_shove {
-                    width
+                    range_width(ctx, model, seat, index, deep)
                 } else if a.increased_bet {
                     // A short all-in elsewhere in the pot also sends ordinary
                     // side-pot bets through this estimator. Their current
@@ -486,7 +510,15 @@ fn pools(
                             (hi, lo, h.card1.suit == h.card2.suit),
                             fraction * 100.0,
                         );
-                        *w *= 0.04 + 0.96 * inside;
+                        // Give uncertainty a share of the deep shove range.
+                        // A flat 0.04 on every combo would outweigh an
+                        // entire 3.5% value range.
+                        let noise = if deep.is_some() {
+                            0.04 * fraction
+                        } else {
+                            0.04
+                        };
+                        *w *= noise + 0.96 * inside;
                     }
                 } else {
                     let mut board = ctx.board.clone();
@@ -783,7 +815,11 @@ pub(super) fn sample_holes_into(
 
 /// Actual contributed layers, including uncalled refunds. Main-pot ties do not
 /// award a token. Folded money funds pots but folded seats never win them.
-fn payouts(paid: &[u32], ranks: &[Option<HandRank>], ante: u32) -> (Vec<f64>, Option<usize>) {
+pub(super) fn payouts(
+    paid: &[u32],
+    ranks: &[Option<HandRank>],
+    ante: u32,
+) -> (Vec<f64>, Option<usize>) {
     let mut levels = paid.to_vec();
     levels.sort_unstable();
     levels.dedup();
@@ -1314,6 +1350,181 @@ mod reach_tests {
     fn act(game: &mut GameHand, a: PlayerAction) {
         game.apply_action(game.snapshot().current_actor.unwrap(), a)
             .unwrap();
+    }
+
+    // Public action prefixes from four six-handed straddled pots. Only the
+    // caller's cards are supplied. No runout or opposing hand is an input.
+    #[test]
+    fn deep_preflop_shove_replays() {
+        use engine::PlayerAction::*;
+        let raise = |n| Raise { amount: Chips(n) };
+        for (
+            dealer,
+            stacks,
+            actions,
+            hole,
+            marks,
+            weights,
+            call,
+            bucket,
+            recent,
+            width,
+            expected,
+        ) in [
+            (
+                5,
+                [70679, 80844, 112795, 55916, 112795, 81766],
+                vec![Call, raise(950), Fold, AllIn, Fold, Fold, Fold],
+                [16, 17],
+                [0, 1, 2, 0, 0, 2],
+                [4, 5, 5, 4, 4, 5],
+                69729,
+                27,
+                0xa000_0080,
+                0.06,
+                Fold,
+            ),
+            (
+                4,
+                [194441, 85128, 107161, 75518, 13200, 39347],
+                vec![raise(800), Call, Fold, AllIn, AllIn, Fold],
+                [39, 38],
+                [2, 2, 0, 0, 0, 1],
+                [7, 8, 6, 6, 5, 6],
+                106361,
+                43,
+                64,
+                0.06,
+                Call,
+            ),
+            (
+                2,
+                [215568, 38700, 66482, 157816, 100718, 218816],
+                vec![
+                    Call,
+                    Call,
+                    Fold,
+                    Call,
+                    raise(1300),
+                    raise(9100),
+                    AllIn,
+                    Fold,
+                    Fold,
+                ],
+                [39, 36],
+                [2, 0, 0, 0, 0, 1],
+                [5, 6, 6, 5, 5, 8],
+                99418,
+                47,
+                5,
+                0.035,
+                Fold,
+            ),
+            (
+                4,
+                [90734, 110150, 74882, 178116, 101318, 178116],
+                vec![
+                    Fold,
+                    Call,
+                    Fold,
+                    Call,
+                    raise(2800),
+                    raise(16800),
+                    Fold,
+                    Fold,
+                    AllIn,
+                ],
+                [49, 44],
+                [0, 0, 1, 2, 1, 1],
+                [3, 6, 6, 5, 5, 7],
+                73934,
+                47,
+                5,
+                0.035,
+                Call,
+            ),
+        ] {
+            let mut game = GameHand::new_with_rng(
+                stacks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &n)| (PlayerId(i as u64), Chips(n), i as u8))
+                    .collect(),
+                dealer,
+                Chips(200),
+                Chips(100),
+                PokerRng::from_seed_bytes([53; 32]),
+            )
+            .with_forced_straddle(Chips(400));
+            game.start().unwrap();
+            for action in actions {
+                act(&mut game, action);
+            }
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    assert_eq!(ctx.to_call.0.min(ctx.stack_chips), call);
+                    ctx.big_blind = 200;
+                    ctx.has_straddle = true;
+                    ctx.last_aggressor_seat = Some(0);
+                    ctx.plain_cash = false;
+                    let [a, b] = hole.map(|n| crate::persist::card_from_code(n).unwrap());
+                    ctx.hole = HoleCards::new(a, b);
+                    ctx.all_in_public = Some(AllInPublic {
+                        contributions: ctx
+                            .table
+                            .seats
+                            .iter()
+                            .map(|s| (s.seat, s.committed_this_street))
+                            .collect(),
+                        shared_ante: None,
+                        mushrooms: Some(MushroomPublic {
+                            small_blind: ctx.sb_seat,
+                            planted: (0..6)
+                                .map(|i| (i, if i == dealer as u8 { 4000 } else { 2000 }))
+                                .collect(),
+                        }),
+                        squid: Some(SquidPublic {
+                            blood: true,
+                            unit: 1000,
+                            seats: (0..6).collect(),
+                            marks: marks.to_vec(),
+                            weights: weights.to_vec(),
+                            remaining: 9 - marks.iter().sum::<u32>(),
+                            next_award: 1,
+                            stacks: ctx.table.seats.iter().map(|s| s.stack).collect(),
+                            banked: vec![],
+                        }),
+                    });
+                    // Snapshot of the matched 32-opportunity windows. Compare
+                    // the neutral read at play, the later value-heavy 4-bet
+                    // read after the single-result deduction, and a habitual
+                    // shover in the same spot.
+                    let mut player = OpponentStats::default();
+                    let later = if bucket == 27 { 0.0 } else { -0.0621 };
+                    for (bits, pressure) in [(recent, 0.0), (recent, later), (u32::MAX, 0.0)] {
+                        player.all_in_reads[bucket / 32][bucket % 32] = ShoveRead {
+                            opportunities: 32,
+                            recent: bits,
+                        };
+                        let stats = std::collections::HashMap::from([(0, player)]);
+                        ctx.line_pressure = pressure;
+                        ctx.all_in_evidence = None;
+                        let decision = table_decision(ctx, Some(&OpponentModel::new(&stats))).0;
+                        let e = ctx.all_in_evidence.unwrap();
+                        let range = e.preflop_shove_width.unwrap();
+                        if bits == u32::MAX {
+                            assert!(range > 0.8);
+                            assert_eq!(decision, Call, "{call} {e:?}");
+                        } else {
+                            assert_eq!(range, adapt::range_width(width, pressure));
+                            assert_eq!(decision, expected, "{call} {e:?}");
+                        }
+                    }
+                },
+            );
+        }
     }
 
     #[test]
