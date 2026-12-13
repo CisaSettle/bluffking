@@ -398,6 +398,12 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                     Ok(index)
                 })
                 .transpose()?;
+            let game = crate::lottery::Game::parse(
+                proof["plan"]["game"]
+                    .as_str()
+                    .ok_or("Missing lottery game")?,
+            )
+            .ok_or("Unknown lottery game")?;
             let (base, remainder) = if terms["all_in"].as_bool() == Some(true) {
                 if !proof["plan"]["protocol"]
                     .as_str()
@@ -406,12 +412,6 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                 {
                     return Err("Invalid ALL-IN receipt mode or protocol".into());
                 }
-                let game = crate::lottery::Game::parse(
-                    proof["plan"]["game"]
-                        .as_str()
-                        .ok_or("Missing lottery game")?,
-                )
-                .ok_or("Unknown lottery game")?;
                 // One purchase is priced at one unit: a legacy 秒秒彩 entry
                 // never shares an ALL-IN with a current one.
                 let mut unit = None;
@@ -431,14 +431,14 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                     .filter(|balance| *balance >= unit)
                     .ok_or("Missing or invalid ALL-IN balance")?;
                 // A balance above the cap buys the capped number of stakes.
-                let copies = (balance / unit).min(crate::lottery::MAX_ALL_IN_STAKES);
+                let copies = crate::lottery::all_in_stakes(balance, unit);
                 let groups = selections.len() as i64;
-                if groups != copies.min(crate::lottery::MAX_ALL_IN_GROUPS as i64) || groups == 0 {
+                if !game.valid_all_in_groups(groups, copies) || groups == 0 {
                     return Err("Invalid ALL-IN selection count".into());
                 }
                 let base = copies / groups;
                 let remainder = copies % groups;
-                if base + i64::from(remainder > 0) > crate::lottery::MAX_MULTIPLIER {
+                if base + i64::from(remainder > 0) > game.ticket_multiplier_limit(unit) {
                     return Err("ALL-IN receipt exceeds ticket capacity".into());
                 }
                 (base, remainder)
@@ -446,6 +446,7 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                 (
                     terms["multiplier"]
                         .as_i64()
+                        .filter(|m| (1..=game.manual_multiplier()).contains(m))
                         .ok_or("Missing saved multiplier")?,
                     0,
                 )
@@ -807,5 +808,11 @@ mod tests {
         assert!(match_receipt(&proof, &receipt).is_err());
         proof["ticket"]["multiplier"] = json!(1);
         assert_eq!(match_receipt(&proof, &receipt).unwrap(), "matched");
+        let mut capped = receipt;
+        capped["terms"]["expected_balance"] = json!(150_000_000);
+        proof["ticket"]["multiplier"] = json!(5_000_000);
+        assert_eq!(match_receipt(&proof, &capped).unwrap(), "matched");
+        proof["ticket"]["multiplier"] = json!(5_000_001);
+        assert!(match_receipt(&proof, &capped).is_err());
     }
 }

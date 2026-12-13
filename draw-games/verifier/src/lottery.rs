@@ -8,14 +8,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 pub const MAX_STAKES: i64 = 100;
-/// Highest ticket multiplier (倍投), as in real lotteries. Only 秒秒彩 purchases
-/// choose one ([`Game::manual_multiplier`]); ALL-IN compresses repeated basic
-/// stakes into multiplied rows.
-pub const MAX_MULTIPLIER: i64 = 99;
-/// ALL-IN keeps its existing receipt grouping independently of manual purchases.
+/// One manual 秒秒彩 selection can use the full bean cap.
+pub const MAX_MULTIPLIER: i64 = crate::MAX_ALL_IN_BEANS / MIAOMIAO_UNIT;
 pub const MAX_ALL_IN_GROUPS: usize = 10;
-/// Most basic stakes one ALL-IN buys; a larger balance buys this many.
-pub const MAX_ALL_IN_STAKES: i64 = MAX_ALL_IN_GROUPS as i64 * MAX_MULTIPLIER;
+pub fn all_in_stakes(balance: i64, unit: i64) -> i64 {
+    balance.min(crate::MAX_ALL_IN_BEANS) / unit
+}
+
+pub fn ticket_limit_for_unit(unit: i64) -> i64 {
+    all_in_stakes(crate::MAX_ALL_IN_BEANS, unit) / MAX_ALL_IN_GROUPS as i64
+}
 pub const MAX_STAKES_PER_PERIOD: i64 = 1_000;
 
 pub const SSQ_RED_MAX: u8 = 33;
@@ -600,7 +602,7 @@ impl Entry {
         bonus: Option<i16>,
         bonus_numbers: &[i16],
     ) -> Option<(i64, i16)> {
-        if !(1..=MAX_MULTIPLIER).contains(&multiplier) {
+        if !(1..=ticket_limit_for_unit(1)).contains(&multiplier) {
             return None;
         }
         let (per_multiplier, tier) = match self {
@@ -980,6 +982,12 @@ impl Game {
             _ => 1,
         }
     }
+    pub fn ticket_multiplier_limit(self, unit: i64) -> i64 {
+        self.manual_multiplier().max(ticket_limit_for_unit(unit))
+    }
+    pub fn valid_all_in_groups(self, groups: i64, copies: i64) -> bool {
+        groups == copies.min(MAX_ALL_IN_GROUPS as i64) || (self == Game::Miaomiao && groups == 1)
+    }
     /// The number games (every game but scratch) are drawn from the beacon.
     pub fn drawn(self) -> bool {
         self != Game::Scratch
@@ -1165,7 +1173,8 @@ impl PurchaseReceipt {
                 || !ids.insert(&ticket.id)
                 || ticket.entry != entry.to_value()
                 || entry.stakes() != ticket.stakes
-                || !(1..=MAX_MULTIPLIER).contains(&ticket.multiplier)
+                || !(1..=game.ticket_multiplier_limit(entry.unit(game)))
+                    .contains(&ticket.multiplier)
                 || ticket.cost != ticket.stakes * ticket.multiplier * entry.unit(game)
             {
                 return Err("invalid ticket in lottery purchase receipt".into());
@@ -1346,7 +1355,7 @@ pub fn verify(value: &Value) -> Result<Value, String> {
         }
         let multiplier = ticket["multiplier"]
             .as_i64()
-            .filter(|m| (1..=MAX_MULTIPLIER).contains(m))
+            .filter(|m| (1..=game.ticket_multiplier_limit(entry.unit(game))).contains(m))
             .ok_or("invalid ticket multiplier")?;
         let cost = entry
             .stakes()
@@ -1400,4 +1409,21 @@ pub fn verify(value: &Value) -> Result<Value, String> {
         "bonus_numbers": proof.bonus_numbers, "ticket": receipt_result,
         "publication": "compare with the plan saved with the purchase receipt, before its beacon round; this file alone does not prove publication time" }),
     )
+}
+
+#[test]
+fn lottery_miaomiao_capped_all_in_settles_win_refund_and_loss() {
+    let entry = Entry::parse(Game::Miaomiao, &json!({"bets":["big"]})).unwrap();
+    let multiplier = ticket_limit_for_unit(MIAOMIAO_UNIT);
+    assert_eq!(multiplier, 500_000);
+    for (digits, expected) in [
+        ([9, 8, 7], 21_000_000),
+        ([7, 6, 1], 10_000_000),
+        ([1, 2, 3], 0),
+    ] {
+        assert_eq!(
+            entry.prize(multiplier, &digits, None, &[]).unwrap().0,
+            expected
+        );
+    }
 }

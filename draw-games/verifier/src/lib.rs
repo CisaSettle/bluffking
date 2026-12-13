@@ -1,4 +1,6 @@
 //! Deterministic production rules and a network-free, independently runnable verifier.
+pub const MAX_ALL_IN_BEANS: i64 = 100_000_000;
+
 pub mod baccarat;
 pub mod beacon;
 pub mod bean_tools;

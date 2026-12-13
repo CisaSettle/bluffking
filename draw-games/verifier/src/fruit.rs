@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 
 /// Symbols, in bet-button order: BAR, 77, star, watermelon, bell, mango, orange, apple.
 const SYMBOLS: usize = 8;
-/// A symbol bet is 0..=MAX_SYMBOL_BET beans (the cabinet's two-digit meters).
+/// Manual bets use the cabinet's two-digit meters.
 pub const MAX_SYMBOL_BET: i64 = 99;
 /// One 大/小 guess stakes 1..=MAX_GUESS beans.
 pub const MAX_GUESS: i64 = 50_000;
@@ -67,11 +67,29 @@ pub enum Bet {
 pub fn stake(play: &Bet) -> Option<i64> {
     match play {
         Bet::Ring { bets } => {
-            if bets.iter().any(|b| !(0..=MAX_SYMBOL_BET).contains(b)) {
-                None
-            } else {
-                Some(bets.iter().sum::<i64>()).filter(|s| *s > 0)
+            if bets
+                .iter()
+                .any(|b| !(0..=crate::MAX_ALL_IN_BEANS).contains(b))
+            {
+                return None;
             }
+            let total = bets.iter().sum::<i64>();
+            if !(1..=crate::MAX_ALL_IN_BEANS).contains(&total) {
+                return None;
+            }
+            // Only the evenly distributed all-in can exceed the manual meters.
+            if bets.iter().any(|&b| b > MAX_SYMBOL_BET) {
+                let base = total / SYMBOLS as i64;
+                let extra = total % SYMBOLS as i64;
+                if bets
+                    .iter()
+                    .enumerate()
+                    .any(|(i, &b)| b != base + i64::from((i as i64) < extra))
+                {
+                    return None;
+                }
+            }
+            Some(total)
         }
         Bet::Guess { amount, .. } => Some(*amount).filter(|a| (1..=MAX_GUESS).contains(a)),
     }
@@ -106,7 +124,7 @@ pub fn settle(play: &Bet, entropy: &mut Entropy) -> Result<Value, String> {
             if !lit.is_empty() {
                 receipt["lucky"] = json!(lit);
             }
-            // Bounded: 99 × 100 on a single stop, or 4 lights × 99 × 20.
+            // Bounded: at most 100 times the total stake.
             pays(cell) + lit.iter().map(|&c| pays(c)).sum::<i64>()
         }
         Bet::Guess { side, amount } => {
@@ -165,3 +183,31 @@ const _: () = {
     }
     assert!(pooled == eligible);
 };
+
+#[test]
+fn large_ring_stakes_require_an_even_split_and_respect_the_cap() {
+    assert_eq!(
+        stake(&Bet::Ring {
+            bets: [12_500_000; 8]
+        }),
+        Some(100_000_000)
+    );
+    assert_eq!(
+        stake(&Bet::Ring {
+            bets: [12_500_001; 8]
+        }),
+        None
+    );
+    assert_eq!(
+        stake(&Bet::Ring {
+            bets: [100, 99, 99, 99, 99, 99, 99, 99]
+        }),
+        Some(793)
+    );
+    assert_eq!(
+        stake(&Bet::Ring {
+            bets: [101, 99, 99, 99, 99, 99, 99, 99]
+        }),
+        None
+    );
+}
