@@ -37,6 +37,10 @@ The games built on this code run free in a phone or desktop browser, with no dow
 | [`gto-solver/`](gto-solver) | Wraps the open-source **AGPL-3.0** `postflop-solver` (Discounted-CFR) behind BluffKing engine types (ADR-012); powers the free public `POST /api/tools/poker/solve` study tool. Its AGPL dependency is why this repo is AGPL-3.0. |
 | [`draw-games/verifier/`](draw-games/verifier) | Shared deterministic lottery, scratch-card, Sicbo, Fish Prawn Crab and Baccarat rules, pinned drand verification, and the network-free `draw-verify` CLI. Detached workspace; used by the backend code in this snapshot. |
 
+### Anti-collusion methodology
+
+[`docs/anti-collusion.md`](docs/anti-collusion.md) ([中文](docs/anti-collusion.zh.md)) describes how the live tables look for collusion, chip dumping, multi-accounting and automated play: the signals, the statistical method, the safeguards against false positives, the known limits, and a reading list of public research and regulator standards. Numeric thresholds are withheld and the detector code is not part of this repository.
+
 ### Lottery and dice draws
 
 [`draw-games/`](draw-games) publishes the inputs, draw algorithms and prize rules for SSQ, Daletou, TOTO, Happy8, Fucai3D, scratch cards, Sicbo, Fish Prawn Crab and Baccarat. Scheduled draws bind a fixed future drand round and verify its BLS signature; scratch cards and solo Sicbo combine a precommitted server seed with a browser-generated player seed. Sic Bo rooms commit a server seed before betting; when betting closes the operator signs the roster of active wagers, including every bettor’s seed, and rolls from the committed seed and the bettors' seeds listed in it. A signed receipt confirms the bettor’s own wager and seed are in the roster. The verifier cannot tell an operator-added seed from a human one, so compare the seed count with the human bettors; the operator can still refuse a wager or void a round. Fish Prawn Crab rooms publish a fixed future drand round before betting. Baccarat room proofs open only dealt cards against the shoe committed before betting. The server holds the shoe. Roulette, Slots, Fruit Machine, Claw and 2048 use the solo draw proof protocol. The shared [`verifier/`](draw-games/verifier) crate builds independently and replays proofs without a server.
@@ -130,6 +134,10 @@ section) and [`SECURITY.md`](SECURITY.md).
 | [`mp-wasm/`](mp-wasm) | 对 `mental_poker::crypto_real`(真实服务端盲发路径)的 `wasm-bindgen` 封装,让浏览器本地运行可验证发牌。独立 crate,自带 workspace。 |
 | [`gto-solver/`](gto-solver) | 封装开源 **AGPL-3.0** 的 `postflop-solver`(Discounted-CFR),隐藏在 BluffKing engine 类型之后(ADR-012);为免费公开的 `POST /api/tools/poker/solve` 学习工具提供支持。它的 AGPL 依赖是本仓库采用 AGPL 的原因。 |
 | [`draw-games/verifier/`](draw-games/verifier) | 彩票、刮刮乐、骰宝、鱼虾蟹及百家乐共用的确定性规则、固定 drand 签名验证和不联网的 `draw-verify` 命令行。自带工作区,由本版本后台代码直接引用。 |
+
+### 反伙牌方法说明
+
+[`docs/anti-collusion.zh.md`](docs/anti-collusion.zh.md)（[English](docs/anti-collusion.md)）说明线上牌桌如何发现伙牌、送筹码、多开账号和自动化打牌：用到的信号、统计方法、防误判措施、已知局限，以及公开研究和监管标准的参考清单。具体数值阈值不公开，检测器代码不在本仓库内。
 
 ### 彩票与骰宝开奖
 

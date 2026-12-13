@@ -25,6 +25,7 @@
 //! | 40 + postflop line | same postflop wager in a 4-bet or larger pot |
 //! | 110–116 | the human's answers to a bot's raise or preflop all-in ([`RaiseRead`]) |
 //! | 117–119 | the human's answers to a bot's sized preflop 4-bet or later ([`RaiseRead`]) |
+//! | 120–123 | the human's folds to a bot's blind steal, 3-bet and raise over a limp ([`RaiseRead`]) |
 //!
 //! A big wager is read twice: under its pot-fraction line and under the big
 //! line of its street. Pot fractions pool a half-pot bet of 5 bb with one of
@@ -87,6 +88,17 @@ const SHOVE_FOLD: u8 = 116;
 const FOUR_BET_FOLD: u8 = 117;
 const FOUR_BET_RERAISE: u8 = 118;
 const FOUR_BET_SHOWN: u8 = 119;
+// 120/121: the big/small blind's folds to a bot's first-in open from the
+// cutoff, the button or the small blind with nobody else in the pot, above
+// the share the charts' own defence of that spot gives up
+// ([`steal_fold_prior`]); 122: folds of a human opener to a bot's sized
+// 3-bet above [`THREE_BET_FOLD_PRIOR`]; 123: folds of a human limper to a
+// bot's raise over the limp above [`ISO_FOLD_PRIOR`]
+// ([`observe_preflop_answers`]).
+const STEAL_FOLD_BB: u8 = 120;
+const STEAL_FOLD_SB: u8 = 121;
+const THREE_BET_FOLD: u8 = 122;
+const ISO_FOLD: u8 = 123;
 
 // Lines 128–226 are the corresponding human wagers from the small blind
 // when winning the main pot alone also wins other seats' planted chips.
@@ -613,12 +625,7 @@ pub fn runout_luck(
     let dead = players
         .iter()
         .flat_map(|(_, h)| [h.card1, h.card2])
-        .chain(
-            result
-                .folded_hole_cards
-                .values()
-                .flat_map(|h| [h.card1, h.card2]),
-        )
+        // Folded hands stay unknown: only tabled cards and the board are public.
         .chain(board[..known].iter().copied())
         .fold(0u64, |m, c| m | card_bit(c));
     let deck: Vec<engine::Card> = engine::Rank::ALL
@@ -721,7 +728,7 @@ pub fn observe_hand(
     let (_, big_blind) = blinds;
     let humans: Vec<HumanResult> = humans.into_iter().collect();
     observe_openings(beans, &bot_squid, big_blind, streets, dealt, &humans, bots);
-    observe_raise_responses(beans, &bot_squid, streets, dealt, &humans);
+    observe_raise_responses(beans, &bot_squid, blinds, streets, dealt, &humans);
     let bb = f64::from(big_blind.max(1));
     let four_bet_pot = streets
         .iter()
@@ -975,6 +982,17 @@ pub struct RaiseRead {
     /// after continuing against such a 4-bet, above
     /// [`FOUR_BET_SHOWN_PRIOR`].
     pub four_bet_shown: f64,
+    /// Folds from the big blind to a first-in open from the cutoff, the
+    /// button or the small blind, above [`steal_fold_prior`].
+    pub big_blind_fold: f64,
+    /// The same from the small blind.
+    pub small_blind_fold: f64,
+    /// Folds of this player's open to a sized 3-bet, above
+    /// [`THREE_BET_FOLD_PRIOR`].
+    pub three_bet_fold: f64,
+    /// Folds of this player's limp to a raise over it, above
+    /// [`ISO_FOLD_PRIOR`].
+    pub iso_fold: f64,
 }
 
 /// The read of `user`'s answers to the bots' raises on `street`: the
@@ -1014,6 +1032,10 @@ pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) 
             four_bet_fold: own(FOUR_BET_FOLD),
             four_bet_reraise: own(FOUR_BET_RERAISE),
             four_bet_shown: own(FOUR_BET_SHOWN),
+            big_blind_fold: read(STEAL_FOLD_BB),
+            small_blind_fold: read(STEAL_FOLD_SB),
+            three_bet_fold: read(THREE_BET_FOLD),
+            iso_fold: read(ISO_FOLD),
             ..RaiseRead::default()
         },
     }
@@ -1090,6 +1112,7 @@ const FOUR_BET_VALUE_MARGIN: f64 = 0.04;
 pub(super) fn observe_raise_responses(
     beans: bool,
     bot_squid: &impl Fn(PlayerId) -> Option<bool>,
+    blinds: (u32, u32),
     streets: &[(Street, Vec<StreetActionFact>)],
     dealt: &[PlayerId],
     humans: &[HumanResult],
@@ -1113,6 +1136,16 @@ pub(super) fn observe_raise_responses(
             let Some(street_index) = postflop_index(*street) else {
                 if f.stack_after != engine::Chips::ZERO {
                     observe_four_bet_answer(beans, squid, f, &facts[..i], direct, humans);
+                    observe_preflop_answers(
+                        beans,
+                        squid,
+                        blinds,
+                        dealt.len(),
+                        f,
+                        &facts[..i],
+                        direct,
+                        humans,
+                    );
                     continue;
                 }
                 let opponents = dealt
@@ -1221,6 +1254,154 @@ fn observe_four_bet_answer(
         answer.increased_bet,
         human.shown.filter(|_| !fold),
     );
+}
+
+/// Share of hands a blind gives up to a first-in open with nobody else in
+/// the pot, as the bots' own defence of that spot plays it
+/// ([`super::reference_facing_open_widths`]): `big_blind` or the small
+/// blind, against the opener with `behind` players still to act (1 = the
+/// small blind, 2 = the button, 3 = the cutoff). `None` for an earlier seat:
+/// an open from there is not a steal.
+pub fn steal_fold_prior(big_blind: bool, behind: usize) -> Option<f64> {
+    use super::{FacingOpenSpot, HeroBucket, OpenerBucket};
+    let opener = match behind {
+        1 => OpenerBucket::SmallBlind,
+        2 => OpenerBucket::Button,
+        3 => OpenerBucket::Cutoff,
+        _ => return None,
+    };
+    let hero = if big_blind {
+        HeroBucket::BigBlind
+    } else {
+        HeroBucket::SmallBlind
+    };
+    let widths = super::reference_facing_open_widths(FacingOpenSpot { hero, opener });
+    Some((1.0 - (widths.three_bet_pct + widths.call_pct) / 100.0).clamp(0.0, 1.0))
+}
+
+/// Share of its opens a player gives up to a sized 3-bet: about what the
+/// charts' own opener folds to one.
+pub const THREE_BET_FOLD_PRIOR: f64 = 0.50;
+
+/// Share of its limps a player gives up to a raise over them.
+pub const ISO_FOLD_PRIOR: f64 = 0.40;
+
+/// The answers of humans to a bot's preflop raise that is not all-in
+/// (`raise`; `before` = the street up to it, `direct` = the actions after it
+/// up to the next raise):
+///
+/// * a first-in open from the cutoff, the button or the small blind: each
+///   blind's fold or not, while everyone before it folded;
+/// * a raise over limps: each limper's fold or not;
+/// * a sized 3-bet: the opener's fold or not.
+///
+/// Each is recorded as its difference from the share the bots assume, so a
+/// player who gives the blinds up, folds every open to a 3-bet or limps and
+/// folds reads positive within about ten answers, and one who defends reads
+/// negative ([`crate::bot_adapt::observe_response`]).
+#[allow(clippy::too_many_arguments)]
+fn observe_preflop_answers(
+    beans: bool,
+    squid: bool,
+    (small_blind, big_blind): (u32, u32),
+    dealt: usize,
+    raise: &StreetActionFact,
+    before: &[StreetActionFact],
+    direct: &[StreetActionFact],
+    humans: &[HumanResult],
+) {
+    if !raise.full_raise {
+        return;
+    }
+    // A raise for most of a stack is answered as an all-in, not as a raise.
+    let total = |f: &StreetActionFact| f64::from(f.committed_to.0) + f64::from(f.stack_after.0);
+    let sized = |answer: &StreetActionFact| {
+        let answerer = f64::from(raise.committed_to.0.saturating_sub(answer.to_call_before.0))
+            + f64::from(answer.stack_before.0);
+        f64::from(raise.committed_to.0) <= SIZED_FOUR_BET_STACK_SHARE * total(raise).min(answerer)
+    };
+    let user = |p: PlayerId| humans.iter().find(|h| h.player == p).map(|h| h.user);
+    let observe = |line, user, fold: bool, prior: f64| {
+        crate::bot_adapt::observe_response(
+            game(squid),
+            beans,
+            line,
+            user,
+            f64::from(u8::from(fold)) - prior,
+        );
+    };
+    let raises_before = before.iter().filter(|f| f.increased_bet).count();
+    if raises_before == 1 {
+        // A 3-bet: the opener's answer, unless it is priced as an all-in.
+        let Some(opened) = before.iter().find(|f| f.increased_bet) else {
+            return;
+        };
+        if !opened.full_raise || opened.stack_after.0 == 0 {
+            return;
+        }
+        if let (Some(user), Some(answer)) = (
+            user(opened.player_id),
+            direct
+                .iter()
+                .find(|g| g.player_id == opened.player_id)
+                .filter(|g| sized(g)),
+        ) {
+            observe(
+                THREE_BET_FOLD,
+                user,
+                answer.action == PlayerAction::Fold,
+                THREE_BET_FOLD_PRIOR,
+            );
+        }
+        return;
+    }
+    if raises_before != 0 {
+        return;
+    }
+    let limpers: Vec<PlayerId> = before
+        .iter()
+        .filter(|f| f.is_call_like())
+        .map(|f| f.player_id)
+        .collect();
+    if !limpers.is_empty() {
+        let mut seen = HashSet::new();
+        for g in direct {
+            if !limpers.contains(&g.player_id) || !seen.insert(g.player_id) || !sized(g) {
+                continue;
+            }
+            if let Some(user) = user(g.player_id) {
+                observe(ISO_FOLD, user, g.action == PlayerAction::Fold, ISO_FOLD_PRIOR);
+            }
+        }
+        return;
+    }
+    if before.iter().any(|f| f.action != PlayerAction::Fold) {
+        return;
+    }
+    // A first-in open: the blinds are the players who owe less than the
+    // whole open by exactly their post. Answers end at the first player who
+    // does not fold; a blind behind that one no longer answers the open alone.
+    let behind = dealt.saturating_sub(1 + before.len());
+    for g in direct {
+        let posted = raise.committed_to.0.saturating_sub(g.to_call_before.0);
+        let blind = if posted == big_blind && big_blind > 0 {
+            Some(true)
+        } else if posted == small_blind && small_blind > 0 && small_blind != big_blind {
+            Some(false)
+        } else {
+            None
+        };
+        let fold = g.action == PlayerAction::Fold;
+        if let (Some(big), Some(user)) = (blind.filter(|_| sized(g)), user(g.player_id)) {
+            if let Some(prior) = steal_fold_prior(big, behind) {
+                let line = if big { STEAL_FOLD_BB } else { STEAL_FOLD_SB };
+                observe(line, user, fold, prior);
+            }
+        }
+        if !fold {
+            break;
+        }
+    }
 }
 
 /// A 4-bet for more of the shorter stack than this is priced as an all-in:

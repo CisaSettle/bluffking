@@ -188,6 +188,11 @@ fn decide_preflop_chart(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     }
 
     // Raise-first-in or BB option (raise_depth == 0, or we were the last raiser).
+    if raise_depth == 0 {
+        if let Some(action) = super::push_fold::first_in(ctx) {
+            return action;
+        }
+    }
     decide_rfi(ctx, bb)
 }
 
@@ -208,7 +213,11 @@ pub(super) fn decide_rfi(ctx: &mut DecisionContext<'_>, bb: u32) -> PlayerAction
 
     let unopened_pct = ctx.profile.rfi_pct[rfi_knob_index(ctx.position)] as f64;
     let limpers = limpers_before(ctx);
-    let open_pct = iso_raise_pct(unopened_pct, limpers);
+    let open_pct = if limpers == 0 {
+        steal_open_pct(ctx, unopened_pct, bb)
+    } else {
+        iso_raise_pct_against(ctx, unopened_pct, limpers)
+    };
     let bucket = OpenBucket::for_position(ctx.position);
     let mix = open_range_mix(ctx.hole, bucket, open_pct);
     let should_open = mix >= 1.0 || (mix > 0.0 && ctx.rng.gen_bool(mix));
@@ -261,6 +270,122 @@ const ISO_WIDTH_PER_LIMPER: f64 = 0.6;
 /// Width of the raise-first-in range after `limpers` flat calls.
 pub(super) fn iso_raise_pct(unopened_pct: f64, limpers: u32) -> f64 {
     unopened_pct * ISO_WIDTH_PER_LIMPER.powi(limpers as i32)
+}
+
+/// How the human in `seat` has answered the bots' preflop raises
+/// ([`adapt::RaiseRead`]); all zero for a bot, an unread player, a
+/// tournament or self-play, which leaves every width below as it was.
+fn preflop_read(ctx: &DecisionContext<'_>, seat: u8) -> adapt::RaiseRead {
+    ctx.squid_defense
+        .reads
+        .iter()
+        .find(|r| r.seat == seat)
+        .map(|r| r.raise)
+        .unwrap_or_default()
+}
+
+/// Widest first-in range a steal opens, in percent of all combinations,
+/// once the blinds' folds alone pay for the raise with any two cards.
+const STEAL_WIDTH_CAP: f64 = 85.0;
+/// Folds beyond the raise's break-even share at which the range is that wide.
+const STEAL_MARGIN: f64 = 0.05;
+/// Share of the opening width given up against blinds that never fold.
+const STEAL_NARROW: f64 = 0.30;
+/// Share of hands a button still to act behind a cutoff open gives up.
+const BUTTON_FOLDS: f64 = 0.85;
+
+/// First-in opening width from the cutoff, the button or the small blind
+/// against the blinds actually in this hand.
+///
+/// The chart width assumes blinds that defend as the charts do
+/// ([`adapt::steal_fold_prior`]). A raise with no hand at all risks
+/// `risk` to win the `pot`, so it pays by folds alone once everyone behind
+/// folds more than `risk / (risk + pot)` of the time. The width grows from
+/// the chart's toward [`STEAL_WIDTH_CAP`] as the share of hands on which
+/// these blinds have both been folding to the bots' steals rises from the
+/// assumed one to that break-even (plus [`STEAL_MARGIN`]), and shrinks by up
+/// to [`STEAL_NARROW`] as it falls toward never. The read is the blinds'
+/// recent answers to the bots' own steals ([`adapt::RaiseRead`]), so a
+/// player who starts defending is opened into less within a few hands.
+/// Without a read the chart width is returned exactly.
+fn steal_open_pct(ctx: &DecisionContext<'_>, pct: f64, bb: u32) -> f64 {
+    if ctx.persona == BotPersona::Station
+        || rfi_knob_index(ctx.position) < 3
+        || ctx.seat == ctx.bb_seat
+        || !ctx.table.is_known()
+    {
+        return pct;
+    }
+    let behind: Vec<&SeatPublic> = ctx
+        .table
+        .seats
+        .iter()
+        .filter(|s| s.seat != ctx.seat && !s.folded)
+        .collect();
+    if behind.len() > 3 || behind.iter().any(|s| s.all_in || s.stack == 0) {
+        return pct;
+    }
+    let (mut assumed, mut read, mut any) = (1.0, 1.0, false);
+    for s in &behind {
+        let big = s.seat == ctx.bb_seat;
+        if !big && s.seat != ctx.sb_seat {
+            assumed *= BUTTON_FOLDS;
+            read *= BUTTON_FOLDS;
+            continue;
+        }
+        let Some(prior) = adapt::steal_fold_prior(big, behind.len()) else {
+            return pct;
+        };
+        let answers = preflop_read(ctx, s.seat);
+        let excess = if big {
+            answers.big_blind_fold
+        } else {
+            answers.small_blind_fold
+        };
+        any |= excess != 0.0;
+        assumed *= prior;
+        read *= adapt::read_share(prior, excess);
+    }
+    if !any || assumed <= 0.0 {
+        return pct;
+    }
+    if read <= assumed {
+        return pct * (1.0 - STEAL_NARROW * ((assumed - read) / assumed).clamp(0.0, 1.0));
+    }
+    let risk = f64::from(rfi_open_chips(ctx, bb).saturating_sub(ctx.committed_this_street.0));
+    let pays = risk / (risk + f64::from(ctx.pot.0)).max(1.0);
+    let reach = ((read - assumed) / (pays + STEAL_MARGIN - assumed).max(0.05)).clamp(0.0, 1.0);
+    pct + (STEAL_WIDTH_CAP - pct).max(0.0) * reach
+}
+
+/// Width of the raise over `limpers` flat calls against the players who
+/// limped. Each limper keeps [`ISO_WIDTH_PER_LIMPER`] of the unopened width
+/// as before; one who has been folding its limps to the bots' raises
+/// ([`adapt::RaiseRead::iso_fold`]) keeps more of it, up to all of it for a
+/// player who always folds (the pot is then as good as unopened), and one
+/// who never folds keeps a quarter less: the hands at the bottom of the
+/// range raise for folds that do not come. Without a read the width is
+/// [`iso_raise_pct`] exactly.
+fn iso_raise_pct_against(ctx: &DecisionContext<'_>, unopened_pct: f64, limpers: u32) -> f64 {
+    let reads: Vec<f64> = ctx
+        .street_actions
+        .iter()
+        .filter(|(seat, a)| *seat != ctx.seat && matches!(a, PlayerAction::Call))
+        .map(|(seat, _)| preflop_read(ctx, *seat).iso_fold)
+        .collect();
+    if reads.iter().all(|excess| *excess == 0.0) {
+        return iso_raise_pct(unopened_pct, limpers);
+    }
+    let keep = |excess: f64| {
+        if excess > 0.0 {
+            let more = (excess / (1.0 - adapt::ISO_FOLD_PRIOR)).min(1.0);
+            ISO_WIDTH_PER_LIMPER + (1.0 - ISO_WIDTH_PER_LIMPER) * more
+        } else {
+            let less = (-excess / adapt::ISO_FOLD_PRIOR).min(1.0);
+            ISO_WIDTH_PER_LIMPER * (1.0 - 0.25 * less)
+        }
+    };
+    unopened_pct * reads.into_iter().map(keep).product::<f64>()
 }
 
 /// Flat calls (limps) ahead of us in an unraised preflop round.
@@ -386,6 +511,20 @@ pub(super) fn decide_facing_open(ctx: &mut DecisionContext<'_>) -> PlayerAction 
         }
     }
     three_bet_pct = (three_bet_pct * three_bet_scale(ctx.profile)).min(45.0);
+    // How this opener has answered the bots' 3-bets: the re-raise range is
+    // ordered value first, so a player who folds its opens more than the
+    // assumed share is re-raised with more of the order (at most twice the
+    // width) and one who never folds with only its top (at least half).
+    // No read, a bot or an all-in open leaves the width as it is.
+    if !preflop_aggressor_is_all_in(ctx) {
+        let folds = preflop_opener_seat(ctx).map_or(0.0, |seat| preflop_read(ctx, seat).three_bet_fold);
+        if folds != 0.0 {
+            let share = adapt::read_share(adapt::THREE_BET_FOLD_PRIOR, folds);
+            three_bet_pct = (three_bet_pct
+                * (share / adapt::THREE_BET_FOLD_PRIOR).clamp(0.5, 2.0))
+            .min(45.0);
+        }
+    }
     // Even the loosest caricature keeps a fold range facing a raise.
     call_pct = (call_pct * preflop_looseness(ctx.profile))
         .min(60.0)

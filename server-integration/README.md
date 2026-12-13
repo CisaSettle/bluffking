@@ -19,6 +19,11 @@ cover random draws and supported dealing transcripts respectively.
 [holdem-bots/](holdem-bots/) contains the table-bot decision code, frozen
 preflop policies, opponent adaptation, learning and policy export tools.
 
+## Zha Jin Hua (炸金花) bot strategy
+
+[zjh-bots/](zjh-bots/) contains the table-bot decision code and the self-play
+rig that measures it against a learning opponent.
+
 ## Files
 
 - `gto_solve.rs` — the exact `POST /api/tools/poker/solve` axum handler as

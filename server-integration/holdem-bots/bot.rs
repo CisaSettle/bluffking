@@ -48,6 +48,8 @@ use shark::*;
 use strategy::*;
 mod preflop;
 pub use preflop::*;
+mod push_fold;
+mod push_fold_table;
 mod postflop;
 pub use postflop::*;
 mod ranges;
@@ -998,8 +1000,8 @@ pub struct OpponentModel<'a> {
     pub by_seat: &'a std::collections::HashMap<u8, OpponentStats>,
     /// Minimum matched opportunities for a preflop shove read (default 12).
     pub min_sample: u32,
-    /// Configured fold-read floor (default 12); street/size reads additionally
-    /// require at least 20 matching voluntary opportunities.
+    /// Fewest matching voluntary answers to an opening bet of one street and
+    /// size before that fold read is used (default 12).
     pub min_cbet_sample: u32,
 }
 
@@ -1023,42 +1025,55 @@ impl<'a> OpponentModel<'a> {
     }
 }
 
-/// An evidence-limited read for one street and opening-bet size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpponentType {
-    Unknown,
-    OverFolder,
-    Station,
-    Balanced,
-}
+/// Prior fold share to a heads-up opening bet and its weight in matching
+/// observations: sixteen virtual opportunities at 40% shrink a noisy read.
+pub(crate) const BET_FOLD_PRIOR: f64 = 0.40;
+const BET_FOLD_PRIOR_WEIGHT: f64 = 16.0;
 
-fn classify_bet_response(
+/// The share of heads-up opening bets of this street and size the player in
+/// `seat` has folded to, shrunk toward [`BET_FOLD_PRIOR`]. `None` below the
+/// configured sample of matching voluntary answers. There is no inference
+/// from VPIP/aggression to bluffing, or from one street or size to another.
+fn bet_fold_read(
     model: &OpponentModel<'_>,
     seat: u8,
     street: Street,
     bet: u32,
     pot_before: u32,
-) -> OpponentType {
-    let Some((street, size)) = bet_response_bucket(street, bet, pot_before) else {
-        return OpponentType::Unknown;
-    };
-    let Some(stats) = model.by_seat.get(&seat) else {
-        return OpponentType::Unknown;
-    };
-    let read = stats.bet_responses[street][size];
-    if read.faced < model.min_cbet_sample.max(20) {
-        return OpponentType::Unknown;
+) -> Option<f64> {
+    let (street, size) = bet_response_bucket(street, bet, pot_before)?;
+    let read = model.by_seat.get(&seat)?.bet_responses[street][size];
+    if read.faced < model.min_cbet_sample {
+        return None;
     }
-    // Sixteen virtual opportunities at 40% shrink noisy reads. There is no
-    // inference from VPIP/aggression to bluffing, or from flop to later streets.
-    let fold_rate = (f64::from(read.folded.min(read.faced)) + 6.4) / (f64::from(read.faced) + 16.0);
-    if fold_rate >= 0.62 {
-        OpponentType::OverFolder
-    } else if fold_rate <= 0.22 {
-        OpponentType::Station
-    } else {
-        OpponentType::Balanced
-    }
+    Some(
+        (f64::from(read.folded.min(read.faced)) + BET_FOLD_PRIOR * BET_FOLD_PRIOR_WEIGHT)
+            / (f64::from(read.faced) + BET_FOLD_PRIOR_WEIGHT),
+    )
+}
+
+/// Folds beyond what a bet with no hand needs at which every such hand
+/// bets: the full width of [`over_fold`].
+const OVER_FOLD_SPAN: f64 = 0.25;
+/// Folds beyond the bet's own break-even before any bluff is added.
+const OVER_FOLD_MARGIN: f64 = 0.05;
+
+/// How far a fold share `fold` to a bet of `bet` into `pot` lies above both
+/// the share the base strategy assumes ([`BET_FOLD_PRIOR`]) and the share at
+/// which the bet pays for itself with no hand (`bet / (pot + bet)`, plus
+/// [`OVER_FOLD_MARGIN`]), as a share of [`OVER_FOLD_SPAN`]: 0 for a player
+/// who folds no more than assumed, 1 for one who gives up a quarter of the
+/// range more than the bet needs.
+fn over_fold(fold: f64, bet: u32, pot: u32) -> f64 {
+    let (bet, pot) = (f64::from(bet), f64::from(pot));
+    let pays = bet / (pot + bet).max(1.0);
+    ((fold - BET_FOLD_PRIOR.max(pays + OVER_FOLD_MARGIN)) / OVER_FOLD_SPAN).clamp(0.0, 1.0)
+}
+
+/// How far a fold share lies below the assumed one: 0 at or above
+/// [`BET_FOLD_PRIOR`], 1 for a player who never folds.
+fn under_fold(fold: f64) -> f64 {
+    ((BET_FOLD_PRIOR - fold) / BET_FOLD_PRIOR).clamp(0.0, 1.0)
 }
 
 // ---------------------------------------------------------------------------

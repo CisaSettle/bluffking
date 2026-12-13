@@ -88,10 +88,22 @@ pub(super) fn extra_open(ctx: &mut DecisionContext<'_>, model: &OpponentModel<'_
     // check/fold for free or take conditionally proven nonnegative chip EV.
     // Transfer of this public frequency to our specific cards is a behavioral
     // assumption, including opponents' earlier folds and changes of style.
-    // At f = .70 modeled gain is at least .45 BB. Even if every steal fails,
-    // .015 * 2 BB <= .02 of the 1.5 BB pot per sampled baseline fold.
-    f > 0.70 && ctx.rng.gen_bool(0.015)
+    // The modeled gain of one extra open is 1.5 f - 2 (1 - f) BB, nothing
+    // at f = 4/7. The share of sampled baseline folds that open instead grows
+    // with that gain, from none at the gate to [`MOST_EXTRA_OPENS`] at the
+    // whole pot: a big blind that gives up nine steals in ten was opened into
+    // on 1.5% of them. `f` is the lower bound of the last 32 answers, so a
+    // player who starts defending drops under the gate within a few hands and
+    // each failed steal on the way costs 2 BB.
+    let gain = 1.5 * f - 2.0 * (1.0 - f);
+    f > EXTRA_OPEN_GATE && ctx.rng.gen_bool((gain / 1.5).clamp(0.0, 1.0) * MOST_EXTRA_OPENS)
 }
+
+/// Lower bound of the big blind's fold frequency above which sampled folds
+/// start to open: a modeled gain of about a sixth of a big blind.
+const EXTRA_OPEN_GATE: f64 = 0.62;
+/// Largest share of sampled baseline folds that open instead.
+const MOST_EXTRA_OPENS: f64 = 0.50;
 
 pub(super) fn continuation(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     let nuts = match ctx.street {

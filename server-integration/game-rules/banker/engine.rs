@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::game_hub::cards::CardOutcome;
 
 pub const ANTE_TIERS: [u64; 3] = [1, 2, 5];
+/// The largest ante any banker game may allow; each game sets its own range.
+pub const MAX_ANTE: u64 = 10_000;
 pub const MIN_SEATS: usize = 2;
 pub const MAX_SEATS: usize = 6;
 pub const MAX_BET: u8 = 5;
@@ -150,7 +152,7 @@ impl<V: Variant> Hand<V> {
         banker_order: Vec<usize>,
     ) -> Result<Self, &'static str> {
         let stakes = V::stakes(&cfg);
-        if !ANTE_TIERS.contains(&stakes.ante)
+        if !(1..=MAX_ANTE).contains(&stakes.ante)
             || !seats_valid(
                 stakes.max_seats,
                 seats,

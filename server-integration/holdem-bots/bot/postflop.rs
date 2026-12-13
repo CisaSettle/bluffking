@@ -639,25 +639,35 @@ pub(super) fn bet_pot_fraction(ctx: &mut DecisionContext<'_>, size_frac: f64) ->
     // Shark uses recognizable pot fractions; other personas retain their
     // caricature multiplier and random chip jitter.
     let bet = if ctx.persona == BotPersona::Shark {
-        let sizes = [0.25, 1.0 / 3.0, 0.50, 2.0 / 3.0, 0.75, 1.0];
-        let upper = sizes
-            .iter()
-            .position(|&size| size >= size_frac)
-            .unwrap_or(sizes.len() - 1);
-        let lower = upper.saturating_sub(1);
-        let lo = sizes[lower];
-        let hi = sizes[upper];
-        let choose_hi = if hi > lo {
-            ((size_frac - lo) / (hi - lo)).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let size = if ctx.rng.gen_bool(choose_hi) { hi } else { lo };
+        let size = shark_size(ctx, size_frac);
         river_bet_chips(ctx, size)
     } else {
         jittered_bet(ctx, anchor)
     };
     emit_bet(ctx, bet)
+}
+
+/// The Shark's recognizable pot fraction for a bet of `size_frac` of the
+/// pot: the two neighbouring sizes mixed so that their mean is `size_frac`.
+pub(super) fn shark_size(ctx: &mut DecisionContext<'_>, size_frac: f64) -> f64 {
+    let sizes = [0.25, 1.0 / 3.0, 0.50, 2.0 / 3.0, 0.75, 1.0];
+    let upper = sizes
+        .iter()
+        .position(|&size| size >= size_frac)
+        .unwrap_or(sizes.len() - 1);
+    let lower = upper.saturating_sub(1);
+    let lo = sizes[lower];
+    let hi = sizes[upper];
+    let choose_hi = if hi > lo {
+        ((size_frac - lo) / (hi - lo)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if ctx.rng.gen_bool(choose_hi) {
+        hi
+    } else {
+        lo
+    }
 }
 
 /// Open-bet decision for the top `share` of the reach range: value hands bet
@@ -743,7 +753,36 @@ pub(super) fn river_polar_bet(
     reach: &ReachProfile,
     made: MadeHand,
 ) -> PlayerAction {
-    river_polar_bet_with_frequency(ctx, reach, made, [false; 2], RIVER_THIN_VALUE_PERCENTILE)
+    river_polar_bet_with_frequency(
+        ctx,
+        reach,
+        made,
+        RiverLean::default(),
+        RIVER_THIN_VALUE_PERCENTILE,
+    )
+}
+
+/// How a read of the lone opponent's answers to river bets moves the river
+/// opening bet ([`super::shark::decide_shark`]). The default moves nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RiverLean {
+    /// Multiplier of the bluff budget at the thin and at the polar size.
+    pub bluff: [f64; 2],
+    /// Share of the value hands' checks that bet instead, at the thin and
+    /// at the polar size.
+    pub value: [f64; 2],
+    /// The polar size as a fraction of the pot.
+    pub polar_size: f64,
+}
+
+impl Default for RiverLean {
+    fn default() -> Self {
+        Self {
+            bluff: [1.0; 2],
+            value: [0.0; 2],
+            polar_size: RIVER_POLAR_SIZE,
+        }
+    }
 }
 
 /// `thin_percentile`: lowest rank inside our own reach range at which a
@@ -754,14 +793,16 @@ pub(super) fn river_polar_bet_with_frequency(
     ctx: &mut DecisionContext<'_>,
     reach: &ReachProfile,
     made: MadeHand,
-    [boost_thin, boost_polar]: [bool; 2],
+    lean: RiverLean,
     thin_percentile: f64,
 ) -> PlayerAction {
-    // The bluff budget at each size follows the frequency of its own value bets.
+    // The bluff budget at each size follows the frequency of its own value
+    // bets; a read of the opponent's folds scales it and adds value bets.
     let base = open_bet_freq(ctx, ctx.profile.third_barrel_pct, true);
-    let frequency = |boost| if boost { (base * 1.10).min(1.0) } else { base };
-    let thin_frequency = frequency(boost_thin);
-    let polar_frequency = frequency(boost_polar);
+    let [thin_value_frequency, polar_value_frequency] =
+        lean.value.map(|more| (base + (1.0 - base) * more.clamp(0.0, 1.0)).clamp(0.0, 1.0));
+    let [thin_frequency, polar_frequency] = lean.bluff.map(|scale| base * scale.max(0.0));
+    let polar_size = lean.polar_size;
     let thin_percentile = thin_percentile.clamp(0.0, 1.0);
     let heads_up = live_opponents(ctx) == 1;
     let thin_value =
@@ -772,14 +813,14 @@ pub(super) fn river_polar_bet_with_frequency(
             return PlayerAction::Check;
         }
         if ctx.rng.gen_bool(if thin_value {
-            thin_frequency
+            thin_value_frequency
         } else {
-            polar_frequency
+            polar_value_frequency
         }) {
             let size = if thin_value {
                 RIVER_THIN_SIZE
             } else {
-                RIVER_POLAR_SIZE
+                polar_size
             };
             let chips = river_bet_chips(ctx, size);
             return emit_bet(ctx, chips);
@@ -813,7 +854,7 @@ pub(super) fn river_polar_bet_with_frequency(
                 / (f64::from(ctx.pot.0) + chips).max(1.0)
                 / reach.river_bluff_mass
         };
-        let big = bluff_budget(two_pair_plus, RIVER_POLAR_SIZE, polar_frequency);
+        let big = bluff_budget(two_pair_plus, polar_size, polar_frequency);
         let small = bluff_budget(thin_mass, RIVER_THIN_SIZE, thin_frequency);
         // Deliberate strengthening across personas: third_barrel_pct governs
         // the value frequency above, not a second multiplier on bluffs.
@@ -831,7 +872,7 @@ pub(super) fn river_polar_bet_with_frequency(
                 1.0
             };
             let size = if ctx.rng.gen_bool(big_share.clamp(0.0, 1.0)) {
-                RIVER_POLAR_SIZE
+                polar_size
             } else {
                 RIVER_THIN_SIZE
             };
@@ -1046,7 +1087,13 @@ pub(super) fn decide_river(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     let heads_up = live_opponents(ctx) == 1;
     if heads_up && is_in_position(ctx) {
         let thin_percentile = checked_to_thin_percentile(ctx.open_pressure);
-        return river_polar_bet_with_frequency(ctx, &reach, made, [false; 2], thin_percentile);
+        return river_polar_bet_with_frequency(
+            ctx,
+            &reach,
+            made,
+            RiverLean::default(),
+            thin_percentile,
+        );
     }
 
     // First to act without the lead, or multiway: two pair+ for value.

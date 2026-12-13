@@ -155,52 +155,133 @@ pub(super) fn decide_shark(
     }
     // Observations exclude all-in wagers and forced short-stack responses.
     // Do not extrapolate ordinary-bet reads to those different decisions.
-    let read = |bet: u32| {
-        if bet >= ctx.stack_chips || bet >= villain.stack {
-            OpponentType::Unknown
-        } else {
-            classify_bet_response(model, villain.seat, ctx.street, bet, ctx.pot.0)
-        }
+    let (own_stack, street, pot) = (ctx.stack_chips, ctx.street, ctx.pot.0);
+    let fold_read = |bet: u32| {
+        (bet < own_stack && bet < villain.stack)
+            .then(|| bet_fold_read(model, villain.seat, street, bet, pot))
+            .flatten()
+    };
+    // What a bluff expects also follows how the bots' own opening bets into
+    // this player have ended ([`adapt::open_fold`]); a value bet needs calls,
+    // so it follows the answers alone, less while such bets keep losing.
+    let pressure = ctx.open_pressure;
+    let bluff_fold = |bet: u32| fold_read(bet).map(|fold| adapt::open_fold(fold, pressure));
+    let pays_off = |bet: u32| {
+        fold_read(bet).map_or(0.0, under_fold) * (1.0 + pressure.clamp(-1.0, 0.0))
     };
     let made = made_hand_bucket(ctx.hole, ctx.board);
-    let base = if ctx.street == Street::River
+    let value = holds_value_hand(ctx, made);
+    let draw = draw_strength(ctx.hole, ctx.board);
+    let river_lead = ctx.street == Street::River
         && ctx.turn_aggressor_seat == Some(ctx.seat)
-        && model.river_response_stats(villain.seat).is_some()
-    {
-        let overfolds = |fraction| read(river_bet_chips(ctx, fraction)) == OpponentType::OverFolder;
-        let boosts = [overfolds(RIVER_THIN_SIZE), overfolds(RIVER_POLAR_SIZE)];
+        && model.river_response_stats(villain.seat).is_some();
+    let base = if river_lead {
+        let thin = river_bet_chips(ctx, RIVER_THIN_SIZE);
+        let pot_bet = river_bet_chips(ctx, 1.0);
+        let polar = river_bet_chips(ctx, RIVER_POLAR_SIZE);
+        // A bluff budget follows the folds at its own size: up to
+        // [`MOST_RIVER_BLUFFS`] times it against a player who folds a
+        // quarter of the range more than the bet needs, down to none against
+        // one who never folds.
+        let bluffs = |bet: u32| match bluff_fold(bet) {
+            Some(fold) if fold > BET_FOLD_PRIOR => {
+                1.0 + (MOST_RIVER_BLUFFS - 1.0) * over_fold(fold, bet, pot)
+            }
+            Some(fold) => 1.0 - under_fold(fold),
+            None => 1.0,
+        };
+        // Value follows the calls: against a player who folds less than
+        // assumed more of it bets, top pair needs less rank inside our own
+        // range, and the big size grows toward the pot.
+        let calls = [pays_off(thin), pays_off(polar)];
+        let lean = RiverLean {
+            bluff: [bluffs(thin), bluffs(polar)],
+            value: calls,
+            polar_size: RIVER_POLAR_SIZE
+                + (1.0 - RIVER_POLAR_SIZE) * calls[1].min(pays_off(pot_bet)),
+        };
         let reach = reach_profile(ctx);
-        river_polar_bet_with_frequency(ctx, &reach, made, boosts, RIVER_THIN_VALUE_PERCENTILE)
+        river_polar_bet_with_frequency(
+            ctx,
+            &reach,
+            made,
+            lean,
+            RIVER_THIN_VALUE_PERCENTILE * (1.0 - calls[0]),
+        )
     } else {
         chart_action(ctx)
     };
+    if river_lead {
+        return base;
+    }
 
     if let PlayerAction::Raise { amount } = base {
         let bet = amount.0.saturating_sub(ctx.committed_this_street.0);
-        if bet < ctx.stack_chips
-            && bet < villain.stack
-            && classify_bet_response(model, villain.seat, ctx.street, bet, ctx.pot.0)
-                == OpponentType::Station
-            && made == MadeHand::Air
-            && draw_strength(ctx.hole, ctx.board) < 8
-            && ctx.rng.gen_bool(0.5)
-        {
+        if made == MadeHand::Air && draw < 8 {
             // Preserve value and live draws; a sticky caller only reduces the
-            // existing no-equity bluff budget, never adds speculative calls.
-            return PlayerAction::Check;
+            // existing no-equity bluff budget, never adds speculative calls:
+            // in proportion to how far its folds fall short of the assumed
+            // share, to none against a player who never folds.
+            let cut = bluff_fold(bet).map_or(0.0, under_fold);
+            if cut > 0.0 && ctx.rng.gen_bool(cut) {
+                return PlayerAction::Check;
+            }
+            return base;
+        }
+        if value && ctx.pot.0 > 0 {
+            // The same player is bet bigger for value: up to half again the
+            // size, at most the pot, while the bigger size is also called.
+            let calls = pays_off(bet);
+            if calls > 0.0 {
+                let fraction = f64::from(bet) / f64::from(ctx.pot.0);
+                let target = (fraction * (1.0 + VALUE_SIZE_SWING * calls)).min(1.0);
+                if target > fraction {
+                    let bigger = river_bet_chips(ctx, target);
+                    let calls = calls.min(pays_off(bigger));
+                    let target = (fraction * (1.0 + VALUE_SIZE_SWING * calls)).min(1.0);
+                    let size = shark_size(ctx, target);
+                    let chips = river_bet_chips(ctx, size);
+                    if chips > bet && chips < ctx.stack_chips && chips < villain.stack {
+                        return emit_bet(ctx, chips);
+                    }
+                }
+            }
         }
         return base;
     }
-    if base != PlayerAction::Check || ctx.street == Street::River {
+    if base != PlayerAction::Check {
         return base;
     }
 
-    let can_semi_bluff = made == MadeHand::Air
-        && draw_strength(ctx.hole, ctx.board) >= 8
-        && (is_in_position(ctx)
-            || (ctx.street == Street::Flop && ctx.preflop_aggressor_seat == Some(ctx.seat))
-            || (ctx.street == Street::Turn && ctx.flop_aggressor_seat == Some(ctx.seat)));
-    if can_semi_bluff {
+    if value {
+        // A value hand the base strategy checks (to protect its checking
+        // range, or first to act without the lead) bets instead as often as
+        // this player's calls exceed the assumed share.
+        let fraction = match ctx.street {
+            Street::Flop => 0.50,
+            Street::Turn => 2.0 / 3.0,
+            _ => RIVER_THIN_SIZE,
+        };
+        let chips = river_bet_chips(ctx, fraction);
+        let calls = pays_off(chips);
+        if calls > 0.0 && ctx.rng.gen_bool(calls) {
+            return emit_bet(ctx, chips);
+        }
+        return base;
+    }
+    if ctx.street == Street::River {
+        return base;
+    }
+
+    // Hands with nothing to show down bet into a player who gives up more
+    // than the bet needs: a strong draw nearly always once the folds exceed
+    // that by a quarter of the range, plain air half as often. The read is
+    // of this street and size, and falls with every such bet the player
+    // answers and beats.
+    let has_lead = is_in_position(ctx)
+        || (ctx.street == Street::Flop && ctx.preflop_aggressor_seat == Some(ctx.seat))
+        || (ctx.street == Street::Turn && ctx.flop_aggressor_seat == Some(ctx.seat));
+    if made == MadeHand::Air && has_lead {
         let fraction = if ctx.street == Street::Flop {
             1.0 / 3.0
         } else {
@@ -209,18 +290,29 @@ pub(super) fn decide_shark(
         let candidate = emit_bet(ctx, (f64::from(ctx.pot.0) * fraction).round() as u32);
         if let PlayerAction::Raise { amount } = candidate {
             let bet = amount.0.saturating_sub(ctx.committed_this_street.0);
-            if bet < ctx.stack_chips
-                && bet < villain.stack
-                && classify_bet_response(model, villain.seat, ctx.street, bet, ctx.pot.0)
-                    == OpponentType::OverFolder
-                && ctx.rng.gen_bool(0.10)
-            {
+            let most = if draw >= 8 {
+                MOST_DRAW_BLUFFS
+            } else {
+                MOST_AIR_BLUFFS
+            };
+            let p = bluff_fold(bet).map_or(0.0, |fold| over_fold(fold, bet, pot)) * most;
+            if p > 0.0 && ctx.rng.gen_bool(p.min(1.0)) {
                 return candidate;
             }
         }
     }
     base
 }
+
+/// Largest multiple of a river bluff budget against a player who folds far
+/// more than the bet needs.
+const MOST_RIVER_BLUFFS: f64 = 2.5;
+/// Largest share of checked strong draws, and of checked air, that bets the
+/// flop or turn into such a player.
+const MOST_DRAW_BLUFFS: f64 = 0.85;
+const MOST_AIR_BLUFFS: f64 = 0.50;
+/// Largest growth of a value bet against a player who never folds.
+const VALUE_SIZE_SWING: f64 = 0.50;
 
 /// Counter repeated open/three-bet shoves using a conservative public-history range.
 /// This is an authored model, not a solved equilibrium or knowledge of cards.
