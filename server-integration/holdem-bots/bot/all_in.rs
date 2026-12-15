@@ -1352,6 +1352,151 @@ mod reach_tests {
             .unwrap();
     }
 
+    #[test]
+    fn mushroom_open_shove_defence_learns_across_tables() {
+        use engine::PlayerAction::*;
+        let user = uuid::Uuid::new_v4();
+        // Six-handed 200/400/800 public prefix. A8o in the straddle.
+        let stacks = [216372, 95276, 156916, 98800, 85000, 73336];
+        let mut game = GameHand::new_with_rng(
+            stacks
+                .into_iter()
+                .enumerate()
+                .map(|(seat, stack)| (PlayerId(seat as u64), Chips(stack), seat as u8))
+                .collect(),
+            5,
+            Chips(400),
+            Chips(200),
+            PokerRng::from_seed_bytes([53; 32]),
+        )
+        .with_forced_straddle(Chips(800));
+        game.start().unwrap();
+        for a in [Call, Fold, Call, AllIn, Fold] {
+            act(&mut game, a);
+        }
+        let facts = game.street_action_facts(Street::Preflop);
+        let read = |id, mushroom_sb, squid| {
+            adapt::facing_pressure(
+                |line, owner| adapt::player_pressure(BotPersona::Shark, true, squid, line, owner),
+                Street::Preflop,
+                &facts,
+                (200, 400),
+                156116,
+                false,
+                |_| {
+                    Some(adapt::Bettor {
+                        user: Some(id),
+                        mushroom_sb,
+                        ..Default::default()
+                    })
+                },
+            )
+        };
+        let decide = |pressure, cards: [i16; 2]| {
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    ctx.big_blind = 400;
+                    ctx.has_straddle = true;
+                    ctx.last_aggressor_seat = Some(0);
+                    ctx.plain_cash = false;
+                    ctx.line_pressure = pressure;
+                    let [a, b] = cards.map(|n| crate::persist::card_from_code(n).unwrap());
+                    ctx.hole = HoleCards::new(a, b);
+                    ctx.all_in_public = Some(AllInPublic {
+                        contributions: ctx
+                            .table
+                            .seats
+                            .iter()
+                            .map(|s| (s.seat, s.committed_this_street))
+                            .collect(),
+                        shared_ante: None,
+                        mushrooms: Some(MushroomPublic {
+                            small_blind: 0,
+                            planted: (0..6)
+                                .map(|i| (i, if i == 5 { 8000 } else { 4000 }))
+                                .collect(),
+                        }),
+                        squid: Some(SquidPublic {
+                            blood: false,
+                            unit: 4000,
+                            seats: (0..6).collect(),
+                            marks: vec![0; 6],
+                            weights: vec![1; 6],
+                            remaining: 5,
+                            next_award: 1,
+                            stacks: ctx.table.seats.iter().map(|s| s.stack).collect(),
+                            banked: vec![],
+                        }),
+                    });
+                    let action = defend(ctx, &OpponentModel::new(&Default::default())).unwrap();
+                    (
+                        action,
+                        ctx.all_in_evidence.unwrap().preflop_shove_width.unwrap(),
+                    )
+                },
+            )
+        };
+        // Repeat the same public line to isolate learning from changes in
+        // cards, stacks and table state. No opponent cards are observed.
+        let mut settled = game.clone();
+        for _ in 0..3 {
+            act(&mut settled, Fold);
+        }
+        let streets = [(
+            Street::Preflop,
+            settled.street_action_facts(Street::Preflop),
+        )];
+        let dealt = [0, 1, 2, 3, 4, 5].map(PlayerId);
+        for n in 1..=7 {
+            adapt::observe_hand(
+                true,
+                (200, 400),
+                &streets,
+                &dealt,
+                |p| (p != PlayerId(0)).then_some(true),
+                [adapt::HumanResult {
+                    player: PlayerId(0),
+                    user,
+                    start: stacks[0],
+                    end: i64::from(stacks[0] + 2800),
+                    awarded: stacks[0] + 2800,
+                    luck: 0.0,
+                    token: 0.0,
+                    mushroom_prize: 24000,
+                    bluff: false,
+                    shown: None,
+                }],
+                [],
+            );
+            if n == 1 {
+                assert_eq!(read(user, true, true), 0.0);
+                let raw = crate::bot_adapt::personal_pressure(
+                    crate::bot_adapt::Game::HoldemSquid,
+                    true,
+                    224,
+                    user,
+                );
+                // Only 156,916 of the shove can be matched, including the straddle.
+                assert!((raw - 0.15 * 26800.0 / 156916.0).abs() < 0.00001, "{raw}");
+            }
+        }
+        let pressure = read(user, true, true);
+        assert!(pressure > 0.25, "{pressure}");
+        assert_eq!(read(user, false, true), 0.0);
+        assert_eq!(read(user, true, false), 0.0);
+        assert_eq!(read(uuid::Uuid::new_v4(), true, true), 0.0);
+        // Hold the price and side game fixed. The call commits the
+        // straddler's remaining stack. A weak hand must still fold.
+        let (cold, prior) = decide(0.0, [49, 33]); // AT suited
+        let (adapted, width) = decide(pressure, [49, 33]);
+        assert_eq!((cold, adapted), (Fold, AllIn));
+        assert!(width > prior);
+        assert_eq!(decide(pressure, [0, 21]).0, Fold); // 72 offsuit
+        assert_eq!(decide(pressure, [48, 26]).0, Fold); // A8 offsuit
+    }
+
     // Public action prefixes from four six-handed straddled pots. Only the
     // caller's cards are supplied. No runout or opposing hand is an input.
     #[test]

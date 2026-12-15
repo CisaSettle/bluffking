@@ -109,8 +109,10 @@ pub fn observe(stats: &mut OpponentStats, shown: &Tabled) {
     read.observe(shown.bluff);
 }
 
-/// Bluffs and showdowns in this player's matching river wager window.
-fn facing_counts(ctx: &DecisionContext<'_>, seat: u8) -> Option<(f64, f64)> {
+fn facing_wager<'a>(
+    ctx: &'a DecisionContext<'_>,
+    seat: u8,
+) -> Option<(&'a PublicAction, Size, &'a SquidRead)> {
     if ctx.street != Street::River || ctx.board.count() != 5 {
         return None;
     }
@@ -132,6 +134,10 @@ fn facing_counts(ctx: &DecisionContext<'_>, seat: u8) -> Option<(f64, f64)> {
         (ctx.squid_defense.small_blind, ctx.big_blind),
     );
     let read = ctx.squid_defense.reads.iter().find(|r| r.seat == seat)?;
+    Some((wager, size, read))
+}
+
+fn counts(read: &SquidRead, size: Size) -> Option<(f64, f64)> {
     let sample = match size {
         Size::Bet(i) => read.river_bluffs?[i],
         Size::Shove(i) => read.river_shove_bluffs?[i],
@@ -143,6 +149,73 @@ fn facing_counts(ctx: &DecisionContext<'_>, seat: u8) -> Option<(f64, f64)> {
     let mask = u32::MAX >> (32 - n);
     let bluffs = (sample.recent & mask).count_ones();
     Some((f64::from(bluffs), f64::from(n)))
+}
+
+fn facing_counts(ctx: &DecisionContext<'_>, seat: u8) -> Option<(f64, f64)> {
+    let (_, size, read) = facing_wager(ctx, seat)?;
+    counts(read, size)
+}
+
+/// A small river opener whose called bets consistently earn chips and
+/// whose public showdowns contain no weak hands. Only decline bluff catches
+/// outside the modelled value range. A single shown bluff clears the veto.
+pub(super) fn decline_call(ctx: &DecisionContext<'_>) -> bool {
+    if ctx.persona != BotPersona::Shark
+        || ctx.street != Street::River
+        || ctx.to_call.0 == 0
+        || ctx.to_call.0 >= ctx.stack_chips
+        || ctx.all_in_evidence.is_some()
+        || !ctx.table.is_known()
+        || !ctx.line_pressure.is_finite()
+        || ctx.line_pressure >= 0.0
+        || ctx.table.seats.iter().any(|s| !s.folded && s.all_in)
+    {
+        return false;
+    }
+    let Some(seat) = ctx.last_aggressor_seat else {
+        return false;
+    };
+    let Some((wager, Size::Bet(0), read)) = facing_wager(ctx, seat) else {
+        return false;
+    };
+    if wager.to_call_before != 0 || wager.amount != ctx.to_call.0 {
+        return false;
+    }
+    let Some((bluffs, n)) = counts(read, Size::Bet(0)) else {
+        return false;
+    };
+    if bluffs != 0.0 || n < 12.0 {
+        return false;
+    }
+    // One-sided 95% zero-hit estimate, used as a sizing heuristic:
+    // called showdowns are selected, not a random sample of every wager.
+    // Credit every such bluff with a full win, even in a multiway pot.
+    let bluff_allowance = 1.0 - 0.05_f64.powf(1.0 / n);
+    let call = f64::from(ctx.to_call.0);
+    let prize = f64::from(ctx.pot.0) + call + seven_deuce::win_bonus(ctx).max(0.0);
+    if bluff_allowance * prize >= call {
+        return false;
+    }
+    // Start at the same median used to label showdowns, then apply the
+    // player's own line read once. Protect unusually frequent openings.
+    let Some(history) = ctx.squid_defense.history.as_deref() else {
+        return false;
+    };
+    let chances = opening_read::chances(
+        history,
+        ctx.table.seats.len(),
+        (ctx.squid_defense.small_blind, ctx.big_blind),
+    );
+    let Some(c) = chances
+        .last()
+        .filter(|c| c.spot.street == 2 && c.seat == seat && c.bet == Some(0))
+    else {
+        return false;
+    };
+    let spot = read.opening[2][usize::from(c.spot.initiative)][usize::from(c.spot.multiway)];
+    let width = adapt::range_width(0.5, ctx.line_pressure);
+    let wide = spot.chances < 12 || f64::from(spot.bets[0]) > width * f64::from(spot.chances);
+    !wide && adapt::beaten_by_fraction(ctx.hole, ctx.board, width)
 }
 
 /// Share of the pot `ctx.hole` wins against hands weaker than half of all
@@ -254,6 +327,158 @@ mod tests {
             turn: Some(d),
             river: Some(e),
         }
+    }
+
+    #[test]
+    fn repeated_small_value_bets_price_river_calls() {
+        use crate::bot_adapt::{import, Saved};
+        let user = uuid::Uuid::new_v4();
+        let cells = [(12, -0.9999)].map(|(line, pressure)| Saved {
+            game: 3,
+            beans: true,
+            line,
+            pressure,
+        });
+        assert!(import(Some(user), &cells, std::time::Duration::ZERO));
+        let pressure = adapt::player_pressure(BotPersona::Shark, true, true, 12, Some(user));
+        let evaluate =
+            |cards: [i16; 5], hole: [i16; 2], pot, bet, bonus, pressure, seen, bluffs, multiway| {
+                let [a, b, c, d, e] = cards.map(|n| crate::persist::card_from_code(n).unwrap());
+                let board = BoardCards {
+                    flop: Some([a, b, c]),
+                    turn: Some(d),
+                    river: Some(e),
+                };
+                let mut seats = vec![
+                    SeatPublic {
+                        seat: 0,
+                        stack: 100000,
+                        ..Default::default()
+                    },
+                    SeatPublic {
+                        seat: 1,
+                        stack: 200000,
+                        committed_this_street: bet,
+                        ..Default::default()
+                    },
+                ];
+                if multiway {
+                    seats.extend([2, 3].map(|seat| SeatPublic {
+                        seat,
+                        stack: 100000,
+                        ..Default::default()
+                    }));
+                }
+                let mut rng = StdRng::seed_from_u64(1);
+                let mut ctx = opening(&mut rng, &board, &seats);
+                if multiway {
+                    ctx.num_active = 4;
+                }
+                ctx.plain_cash = false;
+                ctx.line_pressure = pressure;
+                ctx.stack_chips = 100000;
+                ctx.big_blind = 400;
+                ctx.squid_defense.small_blind = 200;
+                ctx.squid_defense.bonus = bonus;
+                ctx.pot = Chips(pot + bet);
+                ctx.to_call = Chips(bet);
+                ctx.current_bet = Chips(bet);
+                ctx.min_raise_to = Some(Chips(2 * bet));
+                ctx.last_aggressor_seat = Some(1);
+                let [x, y] = hole.map(|n| crate::persist::card_from_code(n).unwrap());
+                ctx.hole = HoleCards::new(x, y);
+                let history = [PublicAction {
+                    street: Street::River,
+                    seat: 1,
+                    action: PlayerAction::Raise { amount: Chips(bet) },
+                    amount: bet,
+                    committed_to: bet,
+                    to_call_before: 0,
+                    pot_before: pot,
+                    increased_bet: true,
+                    full_raise: true,
+                }];
+                ctx.public_history = Some(&history);
+                ctx.squid_defense.history = Some(history.to_vec());
+                let mut read = SquidRead::prior(1);
+                read.opening[2][0][0] = opening_read::OpeningBets {
+                    chances: 77,
+                    bets: [5, 9, 15],
+                };
+                read.opening[2][0][1] = opening_read::OpeningBets {
+                    chances: 100,
+                    bets: [3, 5, 3],
+                };
+                read.river_bluffs = Some([
+                    ShoveRead {
+                        opportunities: seen,
+                        recent: bluffs,
+                    },
+                    Default::default(),
+                    Default::default(),
+                ]);
+                ctx.squid_defense.reads = vec![read];
+                let veto = decline_call(&ctx);
+                let stats = HashMap::new();
+                let model = OpponentModel::new(&stats);
+                let actual = if multiway {
+                    review(&mut ctx, PlayerAction::Call, Some(&model))
+                } else {
+                    table_decision(&mut ctx, Some(&model)).0
+                };
+                (veto, actual)
+            };
+        // Hold board, price and side value constant while varying the read.
+        let pair = |n, b, p, bonus| {
+            evaluate(
+                [42, 7, 49, 17, 29],
+                [28, 21],
+                25200,
+                8400,
+                bonus,
+                p,
+                n,
+                b,
+                false,
+            )
+        };
+        assert_eq!(pair(0, 0, pressure, 4000.), (false, PlayerAction::Call));
+        assert_eq!(pair(17, 0, pressure, 4000.), (true, PlayerAction::Fold));
+        assert!(!pair(11, 0, pressure, 4000.).0);
+        assert!(!pair(17, 1, pressure, 4000.).0);
+        assert!(!pair(17, 0, 0., 4000.).0);
+        assert!(!pair(17, 0, pressure, 40000.).0);
+        // Trips still call.
+        assert_eq!(
+            evaluate(
+                [49, 35, 20, 39, 38],
+                [44, 36],
+                116000,
+                58000,
+                4000.,
+                pressure,
+                17,
+                0,
+                false
+            ),
+            (false, PlayerAction::Call)
+        );
+        // Replay an offered call with deuces and three live opponents.
+        let deuces = |n| {
+            evaluate(
+                [40, 6, 45, 25, 41],
+                [1, 0],
+                15868,
+                5200,
+                4000.,
+                pressure,
+                n,
+                0,
+                true,
+            )
+        };
+        assert_eq!(deuces(0), (false, PlayerAction::Call));
+        assert_eq!(deuces(17), (true, PlayerAction::Fold));
     }
 
     #[test]

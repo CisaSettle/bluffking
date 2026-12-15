@@ -1259,6 +1259,10 @@ fn review(
         // A call without a hand is weighed once more on what such calls
         // against this player have returned, whichever layer made it.
         let defended = call_results::review(ctx, defended);
+        if defended == PlayerAction::Call && river_bluffs::decline_call(ctx) {
+            ctx.token_call = None;
+            return PlayerAction::Fold;
+        }
         let action = seven_deuce::open(ctx, action, defended);
         let action = squid_defense::attack(ctx, action, opponents);
         let action = adapt::restrain_open(ctx, action);

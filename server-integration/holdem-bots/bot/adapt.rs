@@ -16,6 +16,7 @@
 //! | 12–14 | river, same sizes except shoves |
 //! | 80–95 | river shoves by effective call, raise and pot depth |
 //! | 227–250 | large heads-up turn/river opens by size, initiative and mushroom prize |
+//! | 251 | uncontested mushroom small-blind preflop open shoves |
 //! | 15–23 | flop/turn/river raise over a wager, same sizes |
 //! | 24–26 | a bot's own flop/turn/river opening bet into the human |
 //! | 30 | the human's share of the token pots of squid rounds with bots |
@@ -99,6 +100,8 @@ const STEAL_FOLD_BB: u8 = 120;
 const STEAL_FOLD_SB: u8 = 121;
 const THREE_BET_FOLD: u8 = 122;
 const ISO_FOLD: u8 = 123;
+
+const MUSHROOM_OPEN_SHOVE_FOLDS: u8 = 251;
 
 // Lines 128–226 are the corresponding human wagers from the small blind
 // when winning the main pot alone also wins other seats' planted chips.
@@ -284,6 +287,9 @@ pub fn player_pressure(
             // even when it updates both the size and big-wager lines.
             own.signum() * (own.abs() - crate::bot_adapt::SINGLE_LINE_UPDATE).max(0.0)
         }
+    } else if line == MUSHROOM_OPEN_SHOVE_FOLDS {
+        // This read is personal to Shark. Do not transfer folds across users.
+        0.0
     } else {
         crate::bot_adapt::pressure(game, beans, line, user)
     }
@@ -380,7 +386,14 @@ pub fn facing_pressure(
             return ordinary;
         }
         let matched = pressure(wager_line(line, true), user);
-        matched + ordinary * (1.0 - matched.abs())
+        let broad = matched + ordinary * (1.0 - matched.abs());
+        // The same hands inform both reads. Never add them together or
+        // override evidence that called shoves are value-heavy.
+        if line == PREFLOP_SHOVE_BASE && broad >= 0.0 {
+            broad.max(pressure(MUSHROOM_OPEN_SHOVE_FOLDS, user))
+        } else {
+            broad
+        }
     };
     let s = if street == Street::River && all_in {
         read(river_shove_line(&facts[index], own_call, four_bet_pot))
@@ -541,6 +554,15 @@ pub struct BotResult {
 /// other holdings beat it. Value bets that run into a better hand are not.
 /// Call it only with cards the showdown made public.
 pub fn tabled_bluff(hole: engine::HoleCards, board: &engine::BoardCards) -> bool {
+    beaten_by_fraction(hole, board, 0.5)
+}
+
+/// Compare only strictly better holdings, excluding the known cards.
+pub(super) fn beaten_by_fraction(
+    hole: engine::HoleCards,
+    board: &engine::BoardCards,
+    fraction: f64,
+) -> bool {
     if board.count() != 5 {
         return false;
     }
@@ -551,7 +573,7 @@ pub fn tabled_bluff(hole: engine::HoleCards, board: &engine::BoardCards) -> bool
     let eval = engine::eval::board_eval(board);
     let own = engine::eval::rank_with_board(&eval, &hole);
     let pairs = deck.len() * (deck.len() - 1) / 2;
-    let threshold = pairs.div_ceil(2);
+    let threshold = (pairs as f64 * fraction).ceil() as usize;
     let (mut better, mut remaining) = (0, pairs);
     for (i, &a) in deck.iter().enumerate() {
         for &b in &deck[i + 1..] {
@@ -863,12 +885,40 @@ pub fn observe_hand(
                     .into_iter()
                     .enumerate()
                     .filter_map(|(size, matched)| matched.then_some(first + size as u8));
+                let mut exposure = risked;
+                if mushroom && line == PREFLOP_SHOVE_BASE && !human_continued {
+                    // Learn whether the whole field folded once per hand, not
+                    // once per seat. A call cools the read even if it lost.
+                    // A rare positional line gets the fast result step (12%).
+                    // With Shark's single-result deduction and dead band,
+                    // even three consecutive folds leave the base play intact.
+                    let steal = matches!(outcome, Outcome::Uncontested);
+                    crate::bot_adapt::observe_result_weighted(
+                        game(squid),
+                        beans,
+                        MUSHROOM_OPEN_SHOVE_FOLDS,
+                        h.user,
+                        if steal { 1.0 } else { -1.0 },
+                        4.0,
+                    );
+                    if steal {
+                        // Even the deepest responder cannot match this tail.
+                        // to_call_before already accounts for its posted chips.
+                        if let Some(refund) = direct
+                            .iter()
+                            .map(|f| f.to_call_before.0.saturating_sub(f.stack_before.0))
+                            .min()
+                        {
+                            exposure = risked.saturating_sub(u64::from(refund));
+                        }
+                    }
+                }
                 let observation = Observation {
                     game: game(squid),
                     beans,
                     line,
                     user: h.user,
-                    risked: risked as f64 / bb,
+                    risked: exposure as f64 / bb,
                     net: net / bb,
                     outcome,
                 };
@@ -1370,7 +1420,12 @@ fn observe_preflop_answers(
                 continue;
             }
             if let Some(user) = user(g.player_id) {
-                observe(ISO_FOLD, user, g.action == PlayerAction::Fold, ISO_FOLD_PRIOR);
+                observe(
+                    ISO_FOLD,
+                    user,
+                    g.action == PlayerAction::Fold,
+                    ISO_FOLD_PRIOR,
+                );
             }
         }
         return;
