@@ -612,7 +612,25 @@ impl Match {
             self.resigned[seat] = true;
         }
     }
+    /// The last human left: the table plays every seat to the real end, as
+    /// 成都 does, so walking out never voids a losing hand into a draw.
     pub fn abandon(&mut self) {
+        // At most 108 draws with a few claims and kongs each.
+        for _ in 0..2048 {
+            if self.finished {
+                return;
+            }
+            let Some(seat) = self.decision_seats().first().copied() else {
+                break;
+            };
+            let Some(action) = self.suggested(seat) else {
+                break;
+            };
+            if self.act(seat, action).is_err() {
+                break;
+            }
+        }
+        // A position the bot cannot continue (never expected) ends unscored.
         if !self.finished {
             self.finished = true;
             self.phase = Phase::End;

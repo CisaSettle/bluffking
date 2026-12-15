@@ -42,7 +42,7 @@ Three layers cover the same tables at different speeds:
 
 - **Near-real-time.** Each settled hand with two or more human players queues its table, whether or not bots are also seated. A single worker analyses one table at a time, rate-limited per table, so a lead can reach the table while the players are still there.
 - **Periodic scan.** A background loop re-checks live tables for shared addresses, nearby locations and per-table behaviour. It covers anything the real-time queue dropped.
-- **Nightly historical sweep.** In a fixed off-peak window, every recent tournament participant and every account with recent hands against at least one other human is checked against a capped window of that account's own history. This is where cross-table patterns are found. The sweep pauses while tables are active, stops at a hard deadline, reuses unchanged results, and reports its coverage to staff. A completed sweep is not proof that every account is clean.
+- **Nightly historical sweep.** In a fixed off-peak window, every recent tournament participant and every account with recent hands against at least one other human is checked against a capped window of that account's own history. This is where cross-table patterns are found. The sweep pauses while two or more humans are playing at a table (a single human among bots does not pause it), stops at a hard deadline, alerts staff, naming the tables that held it, when it has been kept from running several nights in a row, reuses unchanged results, and reports its coverage to staff. A completed sweep is not proof that every account is clean.
 
 ## 4. Detector families
 
@@ -105,7 +105,9 @@ Timeout defaults and stake-limited bets are not counted as choices.
 
 - **Timing regularity.** A lead needs many manual, non-instant decisions across independent hands, several action kinds and several streets, with a timing spread too narrow for a person. It is a behavioural lead; it does not claim that software was observed.
 - **Solver agreement** is supplementary context only after the timing requirement is met. It is never standalone evidence.
-- **Own-tool guard.** The site's own solver, equity and coach tools refuse requests from an account, or a browser linked to an account, that is currently in a live hand. This is a block on assistance, not a penalty.
+Built-in Shark advice is on by default in Hold’em, including all-human bean tables and tournaments. It can include reads on individual opponents based on play across tables. We also estimate flows across games from human net settlements, including multiway hands, hands with bots and losses from multiple new accounts to one recipient. We review unusual folds and chip movements in Hold’em and Short Deck and unusually regular decision times in Niuniu and Zha Jin Hua. Estimates and timing patterns are review leads only.
+
+- **Own-tool guard.** The site's separate solver, equity and coach tools refuse requests from an account, or a browser linked to an account, that is currently in a live hand. This is a block on assistance, not a penalty.
 - Nothing on the player's device is inspected.
 
 ### 4.7 Bean-transfer farming

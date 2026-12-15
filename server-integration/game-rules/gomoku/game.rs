@@ -32,6 +32,8 @@ pub enum EndReason {
     BoardFull,
     /// Both players accepted a draw offer.
     Agreement,
+    /// A gold-bean match conceded in its opening: void, no stake moved.
+    Early,
 }
 
 #[derive(Debug, Clone, Serialize, serde::Deserialize)]
@@ -161,6 +163,21 @@ impl Match {
             winner_seat: Some(winner),
             winner_stone: Some(self.stone_of(winner)),
             reason,
+            line: Vec::new(),
+            ended_at: Utc::now(),
+        });
+    }
+
+    /// Ends the match void ([`EndReason::Early`]); a decided match keeps
+    /// its outcome.
+    pub fn void(&mut self) {
+        if self.finished() {
+            return;
+        }
+        self.outcome = Some(Outcome {
+            winner_seat: None,
+            winner_stone: None,
+            reason: EndReason::Early,
             line: Vec::new(),
             ended_at: Utc::now(),
         });

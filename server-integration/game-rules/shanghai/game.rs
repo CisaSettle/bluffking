@@ -572,7 +572,7 @@ impl Match {
     /// The seat to act in the public match.
     fn public_turn(&self) -> Option<usize> {
         if self.phase == Phase::Claim {
-            self.claims.first().map(|c| c.seat)
+            None
         } else {
             Some(self.turn)
         }

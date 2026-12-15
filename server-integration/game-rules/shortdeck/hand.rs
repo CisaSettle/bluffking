@@ -286,6 +286,12 @@ pub struct Hand {
     /// `(seat, card position)` a mucked player chose to show after the hand.
     #[serde(default)]
     pub voluntary_shows: Vec<(usize, usize)>,
+    /// `(log index, ms)` of each connected human's own betting decision,
+    /// timed from the start of their turn. Bot, timeout and leave actions are
+    /// absent. Review-only collusion evidence (`anti_collusion::shortdeck`);
+    /// a hand restored without it simply has no manual decisions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<(usize, u32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -368,6 +374,7 @@ impl Hand {
             log: Vec::with_capacity(n + 8),
             outcome: None,
             voluntary_shows: Vec::new(),
+            decisions: Vec::new(),
         };
         if let Some(amount) = bomb_pot {
             for p in &mut hand.players {

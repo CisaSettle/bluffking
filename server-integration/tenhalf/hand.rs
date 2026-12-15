@@ -402,11 +402,14 @@ impl Hand {
         }
         match action {
             Move::Bet { target, amount } => {
+                // A bet risks no more than the bank can pay back: wins are
+                // capped by the banker's stack, so losses are too.
+                let stack = |s: usize| self.opening_stacks.get(&s).copied().unwrap_or(0);
                 if target >= 4
                     || target == self.banker
                     || amount == 0
                     || (seat < 4 && target != seat)
-                    || amount > self.opening_stacks.get(&seat).copied().unwrap_or(0)
+                    || amount > stack(seat).min(stack(self.banker))
                 {
                     return Err("invalid_side_bet".into());
                 }
