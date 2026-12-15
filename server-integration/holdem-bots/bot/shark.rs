@@ -100,6 +100,59 @@ pub(super) fn split_board_decision(
     Some((PlayerAction::Check, "split_board"))
 }
 
+/// Conditional changes to the base mix, never unconditional action rates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct OpeningAdjustment {
+    cut_air: f64,
+    add_value: f64,
+    add_draw: f64,
+    add_air: f64,
+    river_bluff_scale: f64,
+}
+
+impl OpeningAdjustment {
+    fn new(read: Option<f64>, pressure: f64, bet: u32, pot: u32) -> Self {
+        let fold = read.map(|f| adapt::open_fold(f, pressure));
+        let extra = fold.map_or(0.0, |f| over_fold(f, bet, pot));
+        let cut_air = Self::cut_bluffs(fold);
+        Self {
+            cut_air,
+            add_value: read.map_or(0.0, under_fold) * (1.0 + pressure.clamp(-1.0, 0.0)),
+            add_draw: extra * MOST_DRAW_BLUFFS,
+            add_air: extra * MOST_AIR_BLUFFS,
+            river_bluff_scale: 1.0 + (MOST_RIVER_BLUFFS - 1.0) * extra - cut_air,
+        }
+    }
+
+    fn cut_bluffs(fold: Option<f64>) -> f64 {
+        fold.map_or(0.0, under_fold)
+    }
+
+    fn bluff_size(street: Street) -> f64 {
+        if street == Street::Flop {
+            1.0 / 3.0
+        } else {
+            2.0 / 3.0
+        }
+    }
+
+    fn river_size(small: bool) -> f64 {
+        if small {
+            RIVER_THIN_SIZE
+        } else {
+            RIVER_POLAR_SIZE
+        }
+    }
+
+    fn value_size(street: Street) -> f64 {
+        match street {
+            Street::Flop => 0.5,
+            Street::Turn => 2.0 / 3.0,
+            _ => RIVER_THIN_SIZE,
+        }
+    }
+}
+
 /// Adapt only to voluntary heads-up responses observed on this same street
 /// and at a comparable opening-bet size. Facing bets keeps the range/price
 /// strategy; aggression alone never supplies evidence of bluffing.
@@ -165,10 +218,8 @@ pub(super) fn decide_shark(
     // this player have ended ([`adapt::open_fold`]); a value bet needs calls,
     // so it follows the answers alone, less while such bets keep losing.
     let pressure = ctx.open_pressure;
-    let bluff_fold = |bet: u32| fold_read(bet).map(|fold| adapt::open_fold(fold, pressure));
-    let pays_off = |bet: u32| {
-        fold_read(bet).map_or(0.0, under_fold) * (1.0 + pressure.clamp(-1.0, 0.0))
-    };
+    let adjustment = |bet| OpeningAdjustment::new(fold_read(bet), pressure, bet, pot);
+    let pays_off = |bet| adjustment(bet).add_value;
     let made = made_hand_bucket(ctx.hole, ctx.board);
     let value = holds_value_hand(ctx, made);
     let draw = draw_strength(ctx.hole, ctx.board);
@@ -176,20 +227,14 @@ pub(super) fn decide_shark(
         && ctx.turn_aggressor_seat == Some(ctx.seat)
         && model.river_response_stats(villain.seat).is_some();
     let base = if river_lead {
-        let thin = river_bet_chips(ctx, RIVER_THIN_SIZE);
+        let thin = river_bet_chips(ctx, OpeningAdjustment::river_size(true));
         let pot_bet = river_bet_chips(ctx, 1.0);
-        let polar = river_bet_chips(ctx, RIVER_POLAR_SIZE);
+        let polar = river_bet_chips(ctx, OpeningAdjustment::river_size(false));
         // A bluff budget follows the folds at its own size: up to
         // [`MOST_RIVER_BLUFFS`] times it against a player who folds a
         // quarter of the range more than the bet needs, down to none against
         // one who never folds.
-        let bluffs = |bet: u32| match bluff_fold(bet) {
-            Some(fold) if fold > BET_FOLD_PRIOR => {
-                1.0 + (MOST_RIVER_BLUFFS - 1.0) * over_fold(fold, bet, pot)
-            }
-            Some(fold) => 1.0 - under_fold(fold),
-            None => 1.0,
-        };
+        let bluffs = |bet| adjustment(bet).river_bluff_scale;
         // Value follows the calls: against a player who folds less than
         // assumed more of it bets, top pair needs less rank inside our own
         // range, and the big size grows toward the pot.
@@ -222,7 +267,7 @@ pub(super) fn decide_shark(
             // existing no-equity bluff budget, never adds speculative calls:
             // in proportion to how far its folds fall short of the assumed
             // share, to none against a player who never folds.
-            let cut = bluff_fold(bet).map_or(0.0, under_fold);
+            let cut = adjustment(bet).cut_air;
             if cut > 0.0 && ctx.rng.gen_bool(cut) {
                 return PlayerAction::Check;
             }
@@ -257,11 +302,7 @@ pub(super) fn decide_shark(
         // A value hand the base strategy checks (to protect its checking
         // range, or first to act without the lead) bets instead as often as
         // this player's calls exceed the assumed share.
-        let fraction = match ctx.street {
-            Street::Flop => 0.50,
-            Street::Turn => 2.0 / 3.0,
-            _ => RIVER_THIN_SIZE,
-        };
+        let fraction = OpeningAdjustment::value_size(ctx.street);
         let chips = river_bet_chips(ctx, fraction);
         let calls = pays_off(chips);
         if calls > 0.0 && ctx.rng.gen_bool(calls) {
@@ -282,20 +323,12 @@ pub(super) fn decide_shark(
         || (ctx.street == Street::Flop && ctx.preflop_aggressor_seat == Some(ctx.seat))
         || (ctx.street == Street::Turn && ctx.flop_aggressor_seat == Some(ctx.seat));
     if made == MadeHand::Air && has_lead {
-        let fraction = if ctx.street == Street::Flop {
-            1.0 / 3.0
-        } else {
-            2.0 / 3.0
-        };
+        let fraction = OpeningAdjustment::bluff_size(ctx.street);
         let candidate = emit_bet(ctx, (f64::from(ctx.pot.0) * fraction).round() as u32);
         if let PlayerAction::Raise { amount } = candidate {
             let bet = amount.0.saturating_sub(ctx.committed_this_street.0);
-            let most = if draw >= 8 {
-                MOST_DRAW_BLUFFS
-            } else {
-                MOST_AIR_BLUFFS
-            };
-            let p = bluff_fold(bet).map_or(0.0, |fold| over_fold(fold, bet, pot)) * most;
+            let mix = adjustment(bet);
+            let p = if draw >= 8 { mix.add_draw } else { mix.add_air };
             if p > 0.0 && ctx.rng.gen_bool(p.min(1.0)) {
                 return candidate;
             }

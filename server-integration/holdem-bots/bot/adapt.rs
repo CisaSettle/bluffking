@@ -96,7 +96,7 @@ const FOUR_BET_SHOWN: u8 = 119;
 // 3-bet above [`THREE_BET_FOLD_PRIOR`]; 123: folds of a human limper to a
 // bot's raise over the limp above [`ISO_FOLD_PRIOR`]
 // ([`observe_preflop_answers`]).
-const STEAL_FOLD_BB: u8 = 120;
+pub(crate) const STEAL_FOLD_BB: u8 = 120;
 const STEAL_FOLD_SB: u8 = 121;
 const THREE_BET_FOLD: u8 = 122;
 const ISO_FOLD: u8 = 123;
@@ -1050,11 +1050,7 @@ pub struct RaiseRead {
 pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) -> RaiseRead {
     let read = |line| {
         let s = crate::bot_adapt::pressure(game(squid), beans, line, user);
-        if s.is_finite() && s.abs() >= RESPONSE_DEAD_BAND {
-            s
-        } else {
-            0.0
-        }
+        response_signal(s)
     };
     // The 4-bet cells are this player's alone: each is the player's average
     // difference from the assumed answer times the weight of the answers
@@ -1065,11 +1061,7 @@ pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) 
         let s = user.map_or(0.0, |id| {
             crate::bot_adapt::personal_pressure(game(squid), beans, line, id)
         });
-        if s.is_finite() && s.abs() >= RESPONSE_DEAD_BAND {
-            s
-        } else {
-            0.0
-        }
+        response_signal(s)
     };
     match postflop_index(street) {
         Some(i) => RaiseRead {
@@ -1093,6 +1085,14 @@ pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) 
 
 /// A response read below this magnitude is one answer or less: none.
 pub(crate) const RESPONSE_DEAD_BAND: f64 = 0.03;
+
+pub(crate) fn response_signal(s: f64) -> f64 {
+    if s.is_finite() && s.abs() >= RESPONSE_DEAD_BAND {
+        s
+    } else {
+        0.0
+    }
+}
 
 fn postflop_index(street: Street) -> Option<u8> {
     match street {

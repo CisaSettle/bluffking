@@ -382,6 +382,26 @@ pub fn observe_response(game: Game, beans: bool, line: u8, user: Uuid, excess: f
     );
 }
 
+/// Replay one player's responses in order without touching live cells.
+/// Reports have only the seated player's observations, with no population
+/// top-up and no wall-clock ageing between their hands.
+pub(crate) fn response_history(excesses: impl Iterator<Item = f64>) -> f64 {
+    excesses
+        .filter(|v| v.is_finite())
+        .fold(0.0, |before, excess| {
+            average_step(
+                before,
+                excess.clamp(-1.0, 1.0),
+                RESPONSE_DECAY,
+                1.0 - RESPONSE_DECAY,
+            )
+        })
+}
+
+fn average_step(before: f64, signal: f64, decay: f64, rate: f64) -> f64 {
+    (before * decay + rate * signal).clamp(-1.0, 1.0)
+}
+
 /// Decaying average of `signal` for a human's cell and, at a quarter of
 /// the weight, the population's.
 fn average(game: Game, beans: bool, line: u8, user: Uuid, signal: f64, decay: f64) {
@@ -397,7 +417,7 @@ fn average(game: Game, beans: bool, line: u8, user: Uuid, signal: f64, decay: f6
         let cell = s.cells.entry(key).or_insert(fresh);
         let before = cell.decayed(scope, now);
         *cell = Cell {
-            pressure: (before * decay + rate * signal).clamp(-1.0, 1.0),
+            pressure: average_step(before, signal, decay, rate),
             at: now,
         };
     };

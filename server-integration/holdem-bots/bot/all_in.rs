@@ -962,14 +962,14 @@ impl<'a> Forecast<'a> {
                     .iter()
                     .map(|&m| {
                         if p.blood {
-                            u64::from(m) * if m >= 3 { 2 } else { 1 }
+                            crate::squid_ledger::token_weight(m)
                         } else {
                             u64::from(m > 0)
                         }
                     })
                     .chain(p.banked.iter().map(|(marks, _)| {
                         if p.blood {
-                            u64::from(*marks) * if *marks >= 3 { 2 } else { 1 }
+                            crate::squid_ledger::token_weight(*marks)
                         } else {
                             1
                         }

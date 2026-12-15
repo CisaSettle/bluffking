@@ -346,14 +346,22 @@ fn steal_open_pct(ctx: &DecisionContext<'_>, pct: f64, bb: u32) -> f64 {
         assumed *= prior;
         read *= adapt::read_share(prior, excess);
     }
-    if !any || assumed <= 0.0 {
+    if !any {
+        return pct;
+    }
+    let risk = rfi_open_chips(ctx, bb).saturating_sub(ctx.committed_this_street.0);
+    steal_width(pct, assumed, read, risk, ctx.pot.0)
+}
+
+fn steal_width(pct: f64, assumed: f64, read: f64, risk: u32, pot: u32) -> f64 {
+    if assumed <= 0.0 {
         return pct;
     }
     if read <= assumed {
         return pct * (1.0 - STEAL_NARROW * ((assumed - read) / assumed).clamp(0.0, 1.0));
     }
-    let risk = f64::from(rfi_open_chips(ctx, bb).saturating_sub(ctx.committed_this_street.0));
-    let pays = risk / (risk + f64::from(ctx.pot.0)).max(1.0);
+    let risk = f64::from(risk);
+    let pays = risk / (risk + f64::from(pot)).max(1.0);
     let reach = ((read - assumed) / (pays + STEAL_MARGIN - assumed).max(0.05)).clamp(0.0, 1.0);
     pct + (STEAL_WIDTH_CAP - pct).max(0.0) * reach
 }
@@ -404,10 +412,18 @@ fn limpers_before(ctx: &DecisionContext<'_>) -> u32 {
 /// the plain OOP size (the former +0.5bb bump is gone: 3bb for the reference
 /// persona).
 pub(super) fn rfi_open_chips(ctx: &DecisionContext<'_>, bb: u32) -> u32 {
-    let open_bb = if ctx.seat != ctx.sb_seat && opens_from_late_seat(ctx.position) {
-        ctx.profile.open_size_bb_ip as f64
+    open_chips(
+        ctx.profile,
+        ctx.seat != ctx.sb_seat && opens_from_late_seat(ctx.position),
+        bb,
+    )
+}
+
+fn open_chips(profile: &PersonaProfile, in_position: bool, bb: u32) -> u32 {
+    let open_bb = if in_position {
+        profile.open_size_bb_ip as f64
     } else {
-        ctx.profile.open_size_bb_oop as f64
+        profile.open_size_bb_oop as f64
     };
     (bb as f64 * open_bb).round() as u32
 }
@@ -510,21 +526,12 @@ pub(super) fn decide_facing_open(ctx: &mut DecisionContext<'_>) -> PlayerAction 
             call_pct *= 1.2;
         }
     }
-    three_bet_pct = (three_bet_pct * three_bet_scale(ctx.profile)).min(45.0);
-    // How this opener has answered the bots' 3-bets: the re-raise range is
-    // ordered value first, so a player who folds its opens more than the
-    // assumed share is re-raised with more of the order (at most twice the
-    // width) and one who never folds with only its top (at least half).
-    // No read, a bot or an all-in open leaves the width as it is.
-    if !preflop_aggressor_is_all_in(ctx) {
-        let folds = preflop_opener_seat(ctx).map_or(0.0, |seat| preflop_read(ctx, seat).three_bet_fold);
-        if folds != 0.0 {
-            let share = adapt::read_share(adapt::THREE_BET_FOLD_PRIOR, folds);
-            three_bet_pct = (three_bet_pct
-                * (share / adapt::THREE_BET_FOLD_PRIOR).clamp(0.5, 2.0))
-            .min(45.0);
-        }
-    }
+    let excess = if preflop_aggressor_is_all_in(ctx) {
+        0.0
+    } else {
+        preflop_opener_seat(ctx).map_or(0.0, |seat| preflop_read(ctx, seat).three_bet_fold)
+    };
+    three_bet_pct = three_bet_width(ctx.profile, three_bet_pct, excess);
     // Even the loosest caricature keeps a fold range facing a raise.
     call_pct = (call_pct * preflop_looseness(ctx.profile))
         .min(60.0)
@@ -654,6 +661,17 @@ pub(super) fn three_bet_scale(profile: &PersonaProfile) -> f64 {
     profile.three_bet_pct as f64 / 6.0
 }
 
+/// Re-raise wider against an opener giving up more than the chart assumes.
+/// Without a read, or against an all-in, keep the ordinary persona width.
+fn three_bet_width(profile: &PersonaProfile, pct: f64, excess: f64) -> f64 {
+    let base = (pct * three_bet_scale(profile)).min(45.0);
+    if excess == 0.0 {
+        return base;
+    }
+    let share = adapt::read_share(adapt::THREE_BET_FOLD_PRIOR, excess);
+    (base * (share / adapt::THREE_BET_FOLD_PRIOR).clamp(0.5, 2.0)).min(45.0)
+}
+
 /// Flat-call width multiplier derived from the persona's BTN opening width
 /// (ClubRegular 45% is the reference): looser openers also defend wider.
 pub(super) fn preflop_looseness(profile: &PersonaProfile) -> f64 {
@@ -737,9 +755,17 @@ pub(super) fn decide_nit_facing_open(
 /// Standard 3-bet size: 3x the open in position, 4x out of position, plus
 /// one open per caller already in the pot (squeeze).
 pub(super) fn emit_standard_three_bet(ctx: &mut DecisionContext<'_>) -> PlayerAction {
-    let open_size = ctx.current_bet.0 as f64;
-    let multiple = if is_in_position(ctx) { 3.0 } else { 4.0 } + ctx.num_callers_so_far as f64;
-    emit_selected_three_bet(ctx, (open_size * multiple).round() as u32)
+    let size = standard_three_bet(
+        ctx.current_bet.0,
+        is_in_position(ctx),
+        ctx.num_callers_so_far,
+    );
+    emit_selected_three_bet(ctx, size)
+}
+
+fn standard_three_bet(open: u32, in_position: bool, callers: u8) -> u32 {
+    let multiple = if in_position { 3.0 } else { 4.0 } + f64::from(callers);
+    (f64::from(open) * multiple).round() as u32
 }
 
 /// A light re-raise needs a player who can still fold, and must not become a

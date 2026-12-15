@@ -29,9 +29,9 @@ mod multiway_river_model;
 pub(crate) mod postflop_work;
 mod preflop_blueprint;
 pub mod river_bluffs;
-pub mod shove_read;
 pub(crate) mod river_model;
 mod shark;
+pub mod shove_read;
 mod terminal;
 mod terminal_range;
 pub(crate) mod turn_model;
@@ -40,17 +40,17 @@ mod seven_deuce;
 pub use seven_deuce::bounty_value as seven_deuce_bounty_value;
 mod mushroom;
 mod squid_defense;
-pub use squid_defense::{SquidDefense, SquidRead};
 pub(crate) use squid_defense::RESULT_GAIN as TOKEN_RESULT_GAIN;
+pub use squid_defense::{SquidDefense, SquidRead};
 mod strategy;
 pub use shark::river_half_pot_opportunity;
 use shark::*;
 use strategy::*;
 mod preflop;
 pub use preflop::*;
+mod postflop;
 mod push_fold;
 mod push_fold_table;
-mod postflop;
 pub use postflop::*;
 mod ranges;
 pub use ranges::*;
@@ -1005,6 +1005,8 @@ pub struct OpponentModel<'a> {
     pub min_cbet_sample: u32,
 }
 
+pub(crate) const MIN_BET_RESPONSES: u32 = 12;
+
 impl<'a> OpponentModel<'a> {
     pub(super) fn river_response_stats(&self, seat: u8) -> Option<&OpponentStats> {
         let (first, user) = self.river_responder?;
@@ -1020,7 +1022,7 @@ impl<'a> OpponentModel<'a> {
             river_responder: None,
             by_seat,
             min_sample: 12,
-            min_cbet_sample: 12,
+            min_cbet_sample: MIN_BET_RESPONSES,
         }
     }
 }
@@ -1042,14 +1044,19 @@ fn bet_fold_read(
     pot_before: u32,
 ) -> Option<f64> {
     let (street, size) = bet_response_bucket(street, bet, pot_before)?;
-    let read = model.by_seat.get(&seat)?.bet_responses[street][size];
-    if read.faced < model.min_cbet_sample {
-        return None;
+    model.by_seat.get(&seat)?.bet_responses[street][size].fold_read(model.min_cbet_sample)
+}
+
+impl BetResponseStats {
+    pub(crate) fn fold_read(self, minimum: u32) -> Option<f64> {
+        if self.faced < minimum {
+            return None;
+        }
+        Some(
+            (f64::from(self.folded.min(self.faced)) + BET_FOLD_PRIOR * BET_FOLD_PRIOR_WEIGHT)
+                / (f64::from(self.faced) + BET_FOLD_PRIOR_WEIGHT),
+        )
     }
-    Some(
-        (f64::from(read.folded.min(read.faced)) + BET_FOLD_PRIOR * BET_FOLD_PRIOR_WEIGHT)
-            / (f64::from(read.faced) + BET_FOLD_PRIOR_WEIGHT),
-    )
 }
 
 /// Folds beyond what a bet with no hand needs at which every such hand
@@ -1058,6 +1065,12 @@ const OVER_FOLD_SPAN: f64 = 0.25;
 /// Folds beyond the bet's own break-even before any bluff is added.
 const OVER_FOLD_MARGIN: f64 = 0.05;
 
+/// Minimum fold share when the bet loses in full whenever defended.
+pub(crate) fn bluff_break_even(bet: u32, pot: u32) -> f64 {
+    let (bet, pot) = (f64::from(bet), f64::from(pot));
+    bet / (pot + bet).max(1.0)
+}
+
 /// How far a fold share `fold` to a bet of `bet` into `pot` lies above both
 /// the share the base strategy assumes ([`BET_FOLD_PRIOR`]) and the share at
 /// which the bet pays for itself with no hand (`bet / (pot + bet)`, plus
@@ -1065,8 +1078,7 @@ const OVER_FOLD_MARGIN: f64 = 0.05;
 /// who folds no more than assumed, 1 for one who gives up a quarter of the
 /// range more than the bet needs.
 fn over_fold(fold: f64, bet: u32, pot: u32) -> f64 {
-    let (bet, pot) = (f64::from(bet), f64::from(pot));
-    let pays = bet / (pot + bet).max(1.0);
+    let pays = bluff_break_even(bet, pot);
     ((fold - BET_FOLD_PRIOR.max(pays + OVER_FOLD_MARGIN)) / OVER_FOLD_SPAN).clamp(0.0, 1.0)
 }
 
