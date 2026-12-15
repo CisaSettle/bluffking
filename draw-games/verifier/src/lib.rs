@@ -13,6 +13,7 @@ pub mod lottery;
 mod merkle_cards;
 pub mod proof;
 pub mod puzzle2048;
+pub mod room_evidence;
 pub mod roulette;
 pub mod scratch;
 pub mod sicbo;
@@ -33,7 +34,12 @@ pub fn verify(proof: &serde_json::Value) -> Result<serde_json::Value, String> {
             "sicbo" | "sicbo-room" | sicbo::VOID_KIND | sicbo::ACCEPTANCE_KIND | sicbo::ROSTER_KIND,
         ) => sicbo::verify(proof),
         Some("yuxiaxie-room" | yuxiaxie::BEACON_GAME) => yuxiaxie::verify(proof),
-        Some(roulette::ROOM_GAME) => roulette::verify_room(proof),
+        Some(
+            roulette::ROOM_GAME
+            | roulette::VOID_KIND
+            | roulette::ACCEPTANCE_KIND
+            | roulette::ROSTER_KIND,
+        ) => roulette::verify_room(proof),
         Some(kind) if solo::supports(kind) => solo::verify(proof),
         _ => Err("Unknown proof kind".into()),
     }

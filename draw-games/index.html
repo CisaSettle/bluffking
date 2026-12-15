@@ -38,6 +38,7 @@
           <thead><tr><th>游戏</th><th>开奖前</th><th>开奖后及边界</th></tr></thead>
           <tbody>
             <tr><td>骰宝房间</td><td>每轮先承诺服务器种子。下注在内存受理后确认，签名接单凭证持久化后推送给玩家。封盘时签名并保存有效投注名单（接单凭证的加盐哈希及全部下注者的种子，排序），随即开骰。</td><td>用承诺种子和名单中全部下注者的种子复算骰点（锁定时间、凭证盐值不参与开骰），不使用 drand。本人可核对接单凭证与名单中的哈希，也可查询签名作废证明。运营方签名记录了接单和锁定时间。验证器无法区分运营方追加的种子与真人种子，请核对种子数与真人下注人数一致。</td></tr>
+            <tr><td>轮盘好友房</td><td>与骰宝房间相同：每轮先承诺服务器种子，签名接单凭证持久化后推送给玩家；截止时签名并保存有效投注名单，随即开奖。</td><td>用承诺种子和名单中全部下注者的种子复算号码与派彩，不使用 drand。签名类型为 <code>roulette-wager-v1</code>、<code>roulette-roster-v1</code>、<code>roulette-settled-v1</code> 和 <code>roulette-void-v1</code>。与骰宝相同，请核对种子数与真人下注人数一致。更早的未签名轮盘证明仍可验证。</td></tr>
             <tr><td>鱼虾蟹房间</td><td>轮次开始时公布下注截止时间与预先选定的未来 drand 轮次，下注请求绑定这份计划。</td><td>封盘后等待原定轮次，验证签名并复算骰点与派彩。</td></tr>
             <tr><td>百家乐</td><td>下注前公布牌靴的 Merkle 根和本轮起始位置。</td><td>用局后提供的已发牌索引、盐值和 Merkle 路径核对牌面，复算补牌和胜负。服务器持有整靴。</td></tr>
             <tr><td>标准炸金花</td><td>先锁定加密牌组和发牌座位，再由玩家随机数共同决定牌序。</td><td>局后用 <code>pf_verify</code> 核对 <code>zjh-pf-shuffle-v2</code> 证明。证明只打开请求者获准看到的牌，服务器在牌局中仍知道牌面。大小王和五选三使用桌内「发牌验证」。</td></tr>
@@ -70,7 +71,7 @@
         <p>定期开奖的选号规范化、复式注数、倍数、成本和完整练习豆奖表都在 <a href="verifier/src/lottery.rs">lottery.rs</a>。这套库同时被本版本后台与离线验证器引用，避免各自维护一份计算代码。</p>
 
         <h2>独立复核</h2>
-        <p>轮盘、老虎机、水果机、娃娃机和 2048 共用<a href="verifier/src/solo.rs">单人开奖协议</a>。浏览器在提交前保存服务器种子承诺、自己的随机种子和本轮输入，结算后可导出并离线复算。2048 的证明核对初始随机种子。领取返还后，导出文件还可重放操作并核对按规则应得的返还。运营方仍可拒绝或中止请求。</p>
+        <p>单人轮盘、老虎机、水果机、娃娃机和 2048 共用<a href="verifier/src/solo.rs">单人开奖协议</a>。浏览器在提交前保存服务器种子承诺、自己的随机种子和本轮输入，结算后可导出并离线复算。2048 的证明核对初始随机种子。领取返还后，导出文件还可重放操作并核对按规则应得的返还。运营方仍可拒绝或中止请求。</p>
         <p>本版本在游戏内「工具 → 彩票公平性验证」提供证明与开奖前回执的上传、粘贴和核对；彩票记录中的「在工具中验证」可直接带入证明。在线工具把输入提交服务器，调用与命令行相同的 <a href="verifier/src/document.rs">文档及回执验证器</a>。需要独立验证时，可<a href="https://github.com/CisaSettle/bluffking/archive/refs/heads/main.zip">下载开源代码 ZIP</a>，解压后在仓库根目录执行以下命令（先安装 Rust/Cargo）；构建完成后的验证过程不联网。此说明描述当前源码功能，不代表生产部署状态。</p>
         <p>从公开仓库根目录构建独立验证器。首次构建可能下载锁定依赖；运行验证器不联网，不需要数据库或 BluffKing 账号。</p>
         <pre><code>cargo build --locked --manifest-path draw-games/verifier/Cargo.toml
@@ -86,18 +87,18 @@
         <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD beacon.json &gt; proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
 
-        <p>核对骰宝签名时，预先保存运营方 Ed25519 公钥（<code>GET /api/history/draw-evidence-key</code>），然后添加参数 <code>--evidence-key TRUSTED_KEY_HEX</code>。登录的下注人可凭轮次编号通过 <code>GET /api/history/sicbo-round-proof?round_id=UUID</code> 查询本人接单凭证、签名名单及结算或作废证明。2026-11-28 起按 drand Quicknet 信标结算的旧轮次仍可验证。</p>
+        <p>核对骰宝或轮盘房间签名时，预先保存运营方 Ed25519 公钥（<code>GET /api/history/draw-evidence-key</code>），然后添加参数 <code>--evidence-key TRUSTED_KEY_HEX</code>。登录的下注人可凭轮次编号通过 <code>GET /api/history/sicbo-round-proof?round_id=UUID</code>（轮盘为 <code>GET /api/history/roulette-round-proof?round_id=UUID</code>）查询本人接单凭证、签名名单及结算或作废证明。2026-11-28 起按 drand Quicknet 信标结算的旧轮次仍可验证。</p>
 
         <h2>证据保存与保证范围</h2>
         <p>浏览器回执只存于当前用户、当前浏览器，最多保留 256 条、30 天；清理浏览器数据或更换设备会影响可用性，需要长期保留时请下载文件。后台彩票票据与开奖证明按现有 30 天策略清理；骰宝房间内历史最多 60 轮，账本沿用服务原有保留策略。这里没有永久保存承诺，也没有全局只追加的公开证明日志。</p>
-        <p>本地回执不是签名时间戳。验证器能检查提供的文件是否符合算法及已保存输入，不能单独证明回执何时出现、谁拥有账号、钱是否实际记入钱包、服务一定完成开奖，或线上运行了哪一个二进制。缺少开奖前回执时，只能复核文件内部的一致性；定期开奖仍可检查固定轮次签名并独立推导结果。骰宝房间封盘后立即开骰；最后一颗种子到达后服务器即知结果，能拒收请求或作废一轮，已受理的作废轮次有签名记录。鱼虾蟹等待原定信标轮次。百家乐证明只打开已发牌，服务器持有整靴。本人可从投注历史下载包含已结算投注的证明。</p>
+        <p>本地回执不是签名时间戳。验证器能检查提供的文件是否符合算法及已保存输入，不能单独证明回执何时出现、谁拥有账号、钱是否实际记入钱包、服务一定完成开奖，或线上运行了哪一个二进制。缺少开奖前回执时，只能复核文件内部的一致性；定期开奖仍可检查固定轮次签名并独立推导结果。骰宝房间和轮盘好友房封盘后立即开奖；最后一颗种子到达后服务器即知结果，能拒收请求或作废一轮，已受理的作废轮次有签名记录。鱼虾蟹等待原定信标轮次。百家乐证明只打开已发牌，服务器持有整靴。本人可从投注历史下载包含已结算投注的证明。</p>
         <p>老虎机判奖和娃娃机抓取资格、结果及派彩在公开规则库中计算。娃娃机浏览器物理动画用于展示开奖结果。名单抽奖在浏览器运行。</p>
 
         <h2>源码导航与构建范围</h2>
         <ul>
-          <li>可独立构建的共用规则库：<a href="verifier/Cargo.toml">Cargo.toml</a>、<a href="verifier/Cargo.lock">Cargo.lock</a>；<a href="verifier/src/proof.rs">承诺、揭示与抽样流</a>、<a href="verifier/src/beacon.rs">信标签名</a>、<a href="verifier/src/lottery.rs">定期开奖与奖表</a>、<a href="verifier/src/scratch.rs">刮刮乐</a>、<a href="verifier/src/sicbo.rs">骰宝</a>、<a href="verifier/src/yuxiaxie.rs">鱼虾蟹</a>、<a href="verifier/src/baccarat/mod.rs">百家乐发牌证明</a>、<a href="verifier/src/bin/draw-verify.rs">命令行验证器</a>。</li>
+          <li>可独立构建的共用规则库：<a href="verifier/Cargo.toml">Cargo.toml</a>、<a href="verifier/Cargo.lock">Cargo.lock</a>；<a href="verifier/src/proof.rs">承诺、揭示与抽样流</a>、<a href="verifier/src/beacon.rs">信标签名</a>、<a href="verifier/src/lottery.rs">定期开奖与奖表</a>、<a href="verifier/src/scratch.rs">刮刮乐</a>、<a href="verifier/src/sicbo.rs">骰宝</a>、<a href="verifier/src/roulette.rs">轮盘</a>、<a href="verifier/src/room_evidence.rs">房间签名证据链</a>、<a href="verifier/src/yuxiaxie.rs">鱼虾蟹</a>、<a href="verifier/src/baccarat/mod.rs">百家乐发牌证明</a>、<a href="verifier/src/bin/draw-verify.rs">命令行验证器</a>。</li>
         </ul>
-        <p><code>verifier/</code> 自带工作区，可按上面的命令单独构建；公开仓库根工作区的普通构建不包括它。</p>
+        <p><code>verifier/</code> 自带工作区，可按上面的命令单独构建；公开仓库根工作区的普通构建不包括它。骰宝房间和轮盘好友房受理下注、锁定名单、开奖和结算的服务端源码见 <a href="../server-integration/dealer-rooms/">server-integration/dealer-rooms/</a>；这些文件引用闭源模块，属于源码公开，不能单独构建。</p>
       </article>
       <article id="en" lang="en" hidden>
         <h1>Lottery and Sicbo: public process, independent replay</h1>
@@ -110,6 +111,7 @@
           <thead><tr><th>Game</th><th>Before the draw</th><th>Afterwards and limitations</th></tr></thead>
           <tbody>
             <tr><td>Sicbo rooms</td><td>Each round commits to the server seed. The table acknowledges a wager after accepting it in memory, then sends the signed receipt once it is durable. Closing betting signs and saves the active wager roster (salted receipt hashes plus every bettor's seed, sorted), then rolls at once.</td><td>Replay the dice from the committed seed and every bettor's seed in the roster (the lock time and receipt salts do not feed the dice); no drand pulse is used. Compare your receipt with its roster hash, or recover a signed void by round ID. The operator signs the acceptance and lock times from its own clock. The verifier cannot tell an operator-added seed from a human one, so check that the seed count matches the human bettors.</td></tr>
+            <tr><td>Roulette friend rooms</td><td>The same as Sicbo rooms: each round commits to the server seed, and the signed receipt is sent once it is durable. Closing betting signs and saves the active wager roster, then draws at once.</td><td>Replay the pocket and payouts from the committed seed and every bettor's seed in the roster; no drand pulse is used. The evidence kinds are <code>roulette-wager-v1</code>, <code>roulette-roster-v1</code>, <code>roulette-settled-v1</code> and <code>roulette-void-v1</code>. As with Sicbo, check that the seed count matches the human bettors. Older unsigned roulette proofs remain verifiable.</td></tr>
             <tr><td>Fish Prawn Crab rooms</td><td>The table publishes the betting cutoff and fixed future drand round before the first wager, and each wager names that plan.</td><td>After betting closes the table waits for the scheduled pulse, verifies its signature and derives the dice and payouts.</td></tr>
             <tr><td>Baccarat</td><td>The table publishes the shoe Merkle root and round start position before betting.</td><td>Use the indexes, salts and Merkle paths for dealt cards to replay the deal and verify the winner. The server holds the shoe.</td></tr>
             <tr><td>Standard Zha Jin Hua</td><td>The dealer locks the encrypted deck and seat roster before player randomness sets the deal order.</td><td>After play, <code>pf_verify</code> checks the <code>zjh-pf-shuffle-v2</code> proof for cards the requester may see. The server still knows the cards. For Joker and Five Pick Three modes, use Verify dealing in the table menu.</td></tr>
@@ -144,7 +146,7 @@
         <h2>Independent verification</h2>
         <p>This version provides proof and pre-draw receipt import under Tools → Lottery fairness verification. “Verify in Tools” on a draw record carries its proof directly into the tool. Online verification sends the input to the server and calls the same <a href="verifier/src/document.rs">document and receipt verifier</a> as the CLI. For independent verification, <a href="https://github.com/CisaSettle/bluffking/archive/refs/heads/main.zip">download the source ZIP</a>, extract it, and run the following commands from the repository root with Rust/Cargo installed. Verification after building is network-free. This describes the source in this version, not its production deployment status.</p>
         <p>Build the independent verifier from the public repository root. An initial build may download locked dependencies; running the verifier is network-free and needs neither a database nor a BluffKing account.</p>
-        <p>Roulette, Slots, Fruit Machine, Claw and 2048 share the <a href="verifier/src/solo.rs">instant-draw protocol</a>. The app saves the server commitment, browser seed and play inputs before submission. Export the proof after settlement to replay it offline. For 2048 the proof covers the initial random seed and, after the player claims a refund, replays moves to verify the target and expected refund. The operator can refuse or abort a request.</p>
+        <p>Solo Roulette, Slots, Fruit Machine, Claw and 2048 share the <a href="verifier/src/solo.rs">instant-draw protocol</a>. The app saves the server commitment, browser seed and play inputs before submission. Export the proof after settlement to replay it offline. For 2048 the proof covers the initial random seed and, after the player claims a refund, replays moves to verify the target and expected refund. The operator can refuse or abort a request.</p>
         <pre><code>cargo build --locked --manifest-path draw-games/verifier/Cargo.toml
 ./draw-games/verifier/target/debug/draw-verify proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
@@ -158,18 +160,18 @@
         <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD beacon.json &gt; proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
 
-        <p>Pin the published Sicbo Ed25519 public key (<code>GET /api/history/draw-evidence-key</code>) in advance and verify with <code>--evidence-key TRUSTED_KEY_HEX</code>. Participants can fetch their own signed acceptance, the signed roster and the settled or voided round evidence from <code>GET /api/history/sicbo-round-proof?round_id=UUID</code>. Rounds settled with a drand Quicknet pulse since 2026-11-28 remain verifiable.</p>
+        <p>Pin the published Ed25519 evidence key (<code>GET /api/history/draw-evidence-key</code>) in advance and verify Sicbo or roulette room evidence with <code>--evidence-key TRUSTED_KEY_HEX</code>. Participants can fetch their own signed acceptance, the signed roster and the settled or voided round evidence from <code>GET /api/history/sicbo-round-proof?round_id=UUID</code> (roulette: <code>GET /api/history/roulette-round-proof?round_id=UUID</code>). Rounds settled with a drand Quicknet pulse since 2026-11-28 remain verifiable.</p>
 
         <h2>Evidence retention and guarantees</h2>
         <p>Browser receipts belong to the current user in that browser, with limits of 256 entries and 30 days. Clearing browser storage or changing devices affects availability; download files for longer retention. Server lottery tickets and draw proofs follow the existing 30-day cleanup policy. Sicbo room history retains up to 60 rounds; ledger records follow the service's existing retention policy. This is neither permanent evidence storage nor a global append-only public proof log.</p>
-        <p>Verification checks the supplied data against the algorithm and saved inputs. A signed Sicbo receipt attests to the operator's own acceptance time. Sicbo rooms roll as soon as betting closes; once the last seed arrives the server knows the result and may still refuse wagers or void the round. Accepted voided rounds have signed records. A replay alone cannot prove account ownership, wallet credit or the deployed binary. Fish Prawn Crab waits for its fixed beacon round. Baccarat proofs open only dealt cards while the server holds the shoe. Personal betting-history proofs also include the settled wager.</p>
+        <p>Verification checks the supplied data against the algorithm and saved inputs. A signed Sicbo or roulette receipt attests to the operator's own acceptance time. Sicbo rooms and roulette friend rooms draw as soon as betting closes; once the last seed arrives the server knows the result and may still refuse wagers or void the round. Accepted voided rounds have signed records. A replay alone cannot prove account ownership, wallet credit or the deployed binary. Fish Prawn Crab waits for its fixed beacon round. Baccarat proofs open only dealt cards while the server holds the shoe. Personal betting-history proofs also include the settled wager.</p>
         <p>The public library calculates slot prizes and claw eligibility, catches and payouts. The browser animates the claw result. The separate name picker runs in the browser.</p>
 
         <h2>Source navigation and build scope</h2>
         <ul>
-          <li>Independently buildable shared library: <a href="verifier/Cargo.toml">Cargo.toml</a>, <a href="verifier/Cargo.lock">Cargo.lock</a>; <a href="verifier/src/proof.rs">commitments, reveals and sampling stream</a>, <a href="verifier/src/beacon.rs">beacon signatures</a>, <a href="verifier/src/lottery.rs">lottery rules and prizes</a>, <a href="verifier/src/scratch.rs">scratch cards</a>, <a href="verifier/src/sicbo.rs">Sicbo</a>, <a href="verifier/src/yuxiaxie.rs">Fish Prawn Crab</a>, <a href="verifier/src/baccarat/mod.rs">Baccarat card openings</a>, <a href="verifier/src/bin/draw-verify.rs">CLI verifier</a>.</li>
+          <li>Independently buildable shared library: <a href="verifier/Cargo.toml">Cargo.toml</a>, <a href="verifier/Cargo.lock">Cargo.lock</a>; <a href="verifier/src/proof.rs">commitments, reveals and sampling stream</a>, <a href="verifier/src/beacon.rs">beacon signatures</a>, <a href="verifier/src/lottery.rs">lottery rules and prizes</a>, <a href="verifier/src/scratch.rs">scratch cards</a>, <a href="verifier/src/sicbo.rs">Sicbo</a>, <a href="verifier/src/roulette.rs">Roulette</a>, <a href="verifier/src/room_evidence.rs">room evidence chain</a>, <a href="verifier/src/yuxiaxie.rs">Fish Prawn Crab</a>, <a href="verifier/src/baccarat/mod.rs">Baccarat card openings</a>, <a href="verifier/src/bin/draw-verify.rs">CLI verifier</a>.</li>
         </ul>
-        <p><code>verifier/</code> has its own workspace and builds with the command above; a normal build of the public root workspace does not include it.</p>
+        <p><code>verifier/</code> has its own workspace and builds with the command above; a normal build of the public root workspace does not include it. The server source that accepts wagers, locks the roster, draws and settles in Sicbo rooms and roulette friend rooms is in <a href="../server-integration/dealer-rooms/">server-integration/dealer-rooms/</a>; those files reference closed modules and are a source offer, not a standalone build.</p>
       </article>
     </main>
     <script>

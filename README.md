@@ -17,7 +17,7 @@ English · [中文](#中文)
 ## English
 
 > [!NOTE]
-> **This is the open-source subset of [BluffKing](https://bluffking.ai)** — a fair, **no-real-money** game center funded by memberships, offering Texas Hold'em alongside mahjong, card, board, dice and casual games on the web, Telegram, iOS and Android. These crates are the poker **engine**, the **verifiable ("mental poker") dealing**, and the **postflop CFR solver** behind its Texas Hold'em tables and public poker tools; the game server (except [the Hold’em bot strategy](server-integration/holdem-bots/), its sealed dealer, published as [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs), its Zha Jin Hua dealer in [`server-integration/zjh/`](server-integration/zjh), plus [server game outcome rules](server-integration/#game-outcome-source) and the draw proof verifier in [`draw-games/`](draw-games)), web/mobile clients, and website stay closed-source. Running at **[bluffking.ai](https://bluffking.ai)**, which offers this repo as the AGPL §13 Corresponding Source for the solver it serves. Its real server-blind cryptography (`crypto_real`) is **live in production for opt-in all-human "engine-blind" tables** with player-held shares. See the historical cross-vendor review and the current limits in the audit notes below.
+> **This is the open-source subset of [BluffKing](https://bluffking.ai)** — a fair, **no-real-money** game center funded by memberships, offering Texas Hold'em alongside mahjong, card, board, dice and casual games on the web, Telegram, iOS and Android. These crates are the poker **engine**, the **verifiable ("mental poker") dealing**, and the **postflop CFR solver** behind its Texas Hold'em tables and public poker tools; the game server (except [the Hold’em bot strategy](server-integration/holdem-bots/), its sealed dealer, published as [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs), its Zha Jin Hua dealer in [`server-integration/zjh/`](server-integration/zjh), the Big & Small and roulette room source in [`server-integration/dealer-rooms/`](server-integration/dealer-rooms), plus [server game outcome rules](server-integration/#game-outcome-source) and the draw proof verifier in [`draw-games/`](draw-games)), web/mobile clients, and website stay closed-source. Running at **[bluffking.ai](https://bluffking.ai)**, which offers this repo as the AGPL §13 Corresponding Source for the solver it serves. Its real server-blind cryptography (`crypto_real`) is **live in production for opt-in all-human "engine-blind" tables** with player-held shares. See the historical cross-vendor review and the current limits in the audit notes below.
 
 ### Play in the browser
 
@@ -27,6 +27,8 @@ The games built on this code run free in a phone or desktop browser, with no dow
 - **Zha Jin Hua (炸金花, Chinese three-card poker)**: <https://app.bluffking.ai/games/zjh> ([about](https://bluffking.ai/en/product/zjh/)). AI practice without registering; public tables and 2–10 player friend rooms with a free account.
 - **Niu Niu (牛牛, Bull Bull)**: <https://app.bluffking.ai/games/niuniu> ([about](https://bluffking.ai/en/product/niuniu/)). AI practice without registering; public tables and 2–6 player friend rooms with a free account.
 
+Looking for a free Texas Hold'em practice site with no real money? Bot tables show equity and pot-odds hints by default, and the [equity, outs and pot-odds calculators](https://bluffking.ai/en/tools/) need no login. Practice chips and gold beans have no cash value and cannot be bought, topped up or cashed out. See [how it compares with other free Hold'em sites](https://bluffking.ai/en/blog/free-holdem-sites-no-real-money/).
+
 ### What's here
 
 | Crate | What it is |
@@ -35,7 +37,7 @@ The games built on this code run free in a phone or desktop browser, with no dow
 | [`mental-poker/`](mental-poker) | Verifiable dealing: the default Hold'em scheme (`pf2`, `pf-shuffle-v2`) — the dealer locks an encrypted, verifiably shuffled standard deck and commits to it before the deal, player seeds decide the public order, and shown cards are opened with decryption proofs while unshown cards stay encrypted — plus the **offline verifier** `pf_verify` and its fixture generator `pf_demo_hand`. Also includes the real **server-blind** crypto path (re-encryption mixnet, player-held decryption shares and multiplayer recovery) that powers the live *engine-blind* tables (open-source and independently verifiable, with a historical cross-vendor audit). Depends on `engine` only for the `Card` type. |
 | [`mp-wasm/`](mp-wasm) | A `wasm-bindgen` surface over `mental_poker::crypto_real` (the real server-blind path) so a browser can run the verifiable dealing locally. A detached crate with its own workspace. |
 | [`gto-solver/`](gto-solver) | Wraps the open-source **AGPL-3.0** `postflop-solver` (Discounted-CFR) behind BluffKing engine types (ADR-012); powers the free public `POST /api/tools/poker/solve` study tool. Its AGPL dependency is why this repo is AGPL-3.0. |
-| [`draw-games/verifier/`](draw-games/verifier) | Shared deterministic lottery, scratch-card, Sicbo, Fish Prawn Crab and Baccarat rules, pinned drand verification, and the network-free `draw-verify` CLI. Detached workspace; used by the backend code in this snapshot. |
+| [`draw-games/verifier/`](draw-games/verifier) | Shared deterministic lottery, scratch-card, Sicbo, Roulette, Fish Prawn Crab and Baccarat rules, the signed room evidence chain, pinned drand verification, and the network-free `draw-verify` CLI. Detached workspace; used by the backend code in this snapshot. |
 
 ### Anti-collusion methodology
 
@@ -43,7 +45,7 @@ The games built on this code run free in a phone or desktop browser, with no dow
 
 ### Lottery and dice draws
 
-[`draw-games/`](draw-games) publishes the inputs, draw algorithms and prize rules for SSQ, Daletou, TOTO, Happy8, Fucai3D, scratch cards, Sicbo, Fish Prawn Crab and Baccarat. Scheduled draws bind a fixed future drand round and verify its BLS signature; scratch cards and solo Sicbo combine a precommitted server seed with a browser-generated player seed. Sic Bo rooms commit a server seed before betting; when betting closes the operator signs the roster of active wagers, including every bettor’s seed, and rolls from the committed seed and the bettors' seeds listed in it. A signed receipt confirms the bettor’s own wager and seed are in the roster. The verifier cannot tell an operator-added seed from a human one, so compare the seed count with the human bettors; the operator can still refuse a wager or void a round. Fish Prawn Crab rooms publish a fixed future drand round before betting. Baccarat room proofs open only dealt cards against the shoe committed before betting. The server holds the shoe. Roulette, Slots, Fruit Machine, Claw and 2048 use the solo draw proof protocol. The shared [`verifier/`](draw-games/verifier) crate builds independently and replays proofs without a server.
+[`draw-games/`](draw-games) publishes the inputs, draw algorithms and prize rules for SSQ, Daletou, TOTO, Happy8, Fucai3D, scratch cards, Sicbo, Fish Prawn Crab and Baccarat. Scheduled draws bind a fixed future drand round and verify its BLS signature; scratch cards and solo Sicbo combine a precommitted server seed with a browser-generated player seed. Sic Bo rooms commit a server seed before betting; when betting closes the operator signs the roster of active wagers, including every bettor’s seed, and rolls from the committed seed and the bettors' seeds listed in it. A signed receipt confirms the bettor’s own wager and seed are in the roster. The verifier cannot tell an operator-added seed from a human one, so compare the seed count with the human bettors; the operator can still refuse a wager or void a round. Roulette friend rooms carry the same signed chain (`roulette-wager-v1`, `roulette-roster-v1`, `roulette-settled-v1`, `roulette-void-v1`); older unsigned roulette proofs remain verifiable. The server source that accepts wagers, locks the roster, draws and settles in both rooms is in [`server-integration/dealer-rooms/`](server-integration/dealer-rooms); it references closed modules and is a source offer, not a standalone build. Fish Prawn Crab rooms publish a fixed future drand round before betting. Baccarat room proofs open only dealt cards against the shoe committed before betting. The server holds the shoe. Solo Roulette, Slots, Fruit Machine, Claw and 2048 use the solo draw proof protocol. The shared [`verifier/`](draw-games/verifier) crate builds independently and replays proofs without a server.
 
 Scheduled draws use `bluffking-lottery-drand-v5-instant`. Download the proof after the draw from My tickets and compare it with the purchase receipt. See the [live release manifest](https://app.bluffking.ai/release-components.json) and the [protocol and verifier guide](draw-games/index.html).
 
@@ -115,7 +117,7 @@ section) and [`SECURITY.md`](SECURITY.md).
 ## 中文
 
 > [!NOTE]
-> **这是 [BluffKing](https://bluffking.ai) 的开源子集** —— BluffKing 是一个**不涉及真钱**、靠会员服务盈利的公平游戏中心,提供德州扑克以及麻将、棋牌、骰子与休闲游戏(网页、Telegram、iOS 与 Android)。这些 crate 是其德州扑克牌桌与公开扑克工具背后的扑克 **引擎**、**可验证("mental poker")发牌** 与 **翻后 CFR 求解器**;游戏服务器(其中的[德州扑克 AI 策略](server-integration/holdem-bots/)及密封发牌进程除外,已作为 [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs) 公开,炸金花发牌见 [`server-integration/zjh/`](server-integration/zjh),[服务端开奖核心](server-integration/#game-outcome-source)及 [`draw-games/`](draw-games) 的开奖证明验证器)、Web/移动客户端与官网保持闭源。线上运行于 **[bluffking.ai](https://bluffking.ai)**,该站将本仓库作为其求解器的 AGPL §13 对应源码对外提供。它的真实服务端盲发密码学(`crypto_real`)已在生产环境 **为可选的全真人「engine-blind」牌桌启用**，解密份额由玩家设备持有。下文链接的审计说明收录历史复核和当前机制的边界。
+> **这是 [BluffKing](https://bluffking.ai) 的开源子集** —— BluffKing 是一个**不涉及真钱**、靠会员服务盈利的公平游戏中心,提供德州扑克以及麻将、棋牌、骰子与休闲游戏(网页、Telegram、iOS 与 Android)。这些 crate 是其德州扑克牌桌与公开扑克工具背后的扑克 **引擎**、**可验证("mental poker")发牌** 与 **翻后 CFR 求解器**;游戏服务器(其中的[德州扑克 AI 策略](server-integration/holdem-bots/)及密封发牌进程除外,已作为 [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs) 公开,炸金花发牌见 [`server-integration/zjh/`](server-integration/zjh),押大小与轮盘房间源码见 [`server-integration/dealer-rooms/`](server-integration/dealer-rooms),[服务端开奖核心](server-integration/#game-outcome-source)及 [`draw-games/`](draw-games) 的开奖证明验证器)、Web/移动客户端与官网保持闭源。线上运行于 **[bluffking.ai](https://bluffking.ai)**,该站将本仓库作为其求解器的 AGPL §13 对应源码对外提供。它的真实服务端盲发密码学(`crypto_real`)已在生产环境 **为可选的全真人「engine-blind」牌桌启用**，解密份额由玩家设备持有。下文链接的审计说明收录历史复核和当前机制的边界。
 
 ### 在线玩（免费网页版）
 
@@ -125,6 +127,8 @@ section) and [`SECURITY.md`](SECURITY.md).
 - **炸金花（拼三张）网页版**：<https://app.bluffking.ai/games/zjh>（[介绍](https://bluffking.ai/zh/product/zjh/)）。免注册人机练习；注册后可进真人公开桌或开 2–10 人好友房。
 - **牛牛（斗牛）网页版**：<https://app.bluffking.ai/games/niuniu>（[介绍](https://bluffking.ai/zh/product/niuniu/)）。免注册人机练习；注册后可进真人公开桌或开 2–6 人好友房。
 
+想找不涉及真钱的免费德州扑克练习网站：人机牌桌默认显示胜率与底池赔率提示，[胜率、补牌和底池赔率计算器](https://bluffking.ai/zh/tools/)不用登录。练习筹码和金豆没有现金价值，不能购买、充值或提现。与其他免费德州扑克网站的对比见[这篇文章](https://bluffking.ai/zh/blog/free-holdem-sites-no-real-money/)。
+
 ### 仓库内容
 
 | Crate | 说明 |
@@ -133,7 +137,7 @@ section) and [`SECURITY.md`](SECURITY.md).
 | [`mental-poker/`](mental-poker) | 可验证发牌:默认德州方案(`pf2`,`pf-shuffle-v2`)——发牌前发牌方锁定一副逐张加密、可验证洗牌的标准牌并公布承诺,玩家种子决定公开的发牌顺序,亮出的牌用解密证明打开,未亮出的牌保持加密;另含**离线验证器** `pf_verify` 及其样例生成器 `pf_demo_hand`。另含真实的**服务端盲发**路径(重加密混洗、玩家持有的解密份额与多人门限恢复),驱动线上 *engine-blind* 牌桌(开源且可独立验证，另有历史跨厂商审计)。仅依赖 `engine` 的 `Card` 类型。 |
 | [`mp-wasm/`](mp-wasm) | 对 `mental_poker::crypto_real`(真实服务端盲发路径)的 `wasm-bindgen` 封装,让浏览器本地运行可验证发牌。独立 crate,自带 workspace。 |
 | [`gto-solver/`](gto-solver) | 封装开源 **AGPL-3.0** 的 `postflop-solver`(Discounted-CFR),隐藏在 BluffKing engine 类型之后(ADR-012);为免费公开的 `POST /api/tools/poker/solve` 学习工具提供支持。它的 AGPL 依赖是本仓库采用 AGPL 的原因。 |
-| [`draw-games/verifier/`](draw-games/verifier) | 彩票、刮刮乐、骰宝、鱼虾蟹及百家乐共用的确定性规则、固定 drand 签名验证和不联网的 `draw-verify` 命令行。自带工作区,由本版本后台代码直接引用。 |
+| [`draw-games/verifier/`](draw-games/verifier) | 彩票、刮刮乐、骰宝、轮盘、鱼虾蟹及百家乐共用的确定性规则、房间签名证据链、固定 drand 签名验证和不联网的 `draw-verify` 命令行。自带工作区,由本版本后台代码直接引用。 |
 
 ### 反伙牌方法说明
 
@@ -141,7 +145,7 @@ section) and [`SECURITY.md`](SECURITY.md).
 
 ### 彩票与骰宝开奖
 
-[`draw-games/`](draw-games) 公开双色球、大乐透、TOTO、快乐8、福彩3D、刮刮乐、骰宝、鱼虾蟹和百家乐的开奖及发牌输入、抽样、奖级计算源码。定期开奖固定未来 drand 轮次并验证 BLS 签名；刮刮乐及单人骰宝结合预先承诺的服务器种子与浏览器玩家种子。骰宝房间在下注前承诺服务器种子，封盘时签名有效投注名单（含全部下注者的种子），再用承诺种子与名单中下注者的种子计算骰点。签名接单凭证可核对本人的投注和种子在名单内。验证器无法区分运营方追加的种子与真人种子，需核对种子数与真人下注人数；运营方仍可拒收下注或作废一轮。鱼虾蟹房间在下注前固定未来 drand 轮次。百家乐局后可核对已发牌是否符合下注前的牌靴承诺，服务器持有整靴。轮盘、老虎机、水果机、娃娃机和 2048 使用单人开奖验证协议。共用的 [`verifier/`](draw-games/verifier) 可以独立构建、离线重算证明。
+[`draw-games/`](draw-games) 公开双色球、大乐透、TOTO、快乐8、福彩3D、刮刮乐、骰宝、鱼虾蟹和百家乐的开奖及发牌输入、抽样、奖级计算源码。定期开奖固定未来 drand 轮次并验证 BLS 签名；刮刮乐及单人骰宝结合预先承诺的服务器种子与浏览器玩家种子。骰宝房间在下注前承诺服务器种子，封盘时签名有效投注名单（含全部下注者的种子），再用承诺种子与名单中下注者的种子计算骰点。签名接单凭证可核对本人的投注和种子在名单内。验证器无法区分运营方追加的种子与真人种子，需核对种子数与真人下注人数；运营方仍可拒收下注或作废一轮。轮盘好友房使用同一条签名证据链(`roulette-wager-v1`、`roulette-roster-v1`、`roulette-settled-v1`、`roulette-void-v1`),更早的未签名轮盘证明仍可验证。两种房间受理下注、锁定名单、开奖和结算的服务端源码见 [`server-integration/dealer-rooms/`](server-integration/dealer-rooms);这些文件引用闭源模块,属于源码公开,不能单独构建。鱼虾蟹房间在下注前固定未来 drand 轮次。百家乐局后可核对已发牌是否符合下注前的牌靴承诺，服务器持有整靴。单人轮盘、老虎机、水果机、娃娃机和 2048 使用单人开奖验证协议。共用的 [`verifier/`](draw-games/verifier) 可以独立构建、离线重算证明。
 
 定期开奖使用 `bluffking-lottery-drand-v5-instant`。开奖后可从「我的彩票」下载证明，与购票回执核对。参见[线上发布清单](https://app.bluffking.ai/release-components.json)和[协议与离线验证说明](draw-games/index.html)。
 

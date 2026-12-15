@@ -1,6 +1,40 @@
 //! Shared, network-free document and pre-draw receipt verification.
-use crate::{evidence::SignedEvidence, sicbo};
+use crate::room_evidence::{self, Game, Kinds, Terminal};
+use crate::{evidence::SignedEvidence, roulette, sicbo};
 use serde_json::{json, Value};
+
+/// The dealer-room game whose signed evidence a document carries.
+#[derive(Clone, Copy)]
+pub enum SignedRoom {
+    Sicbo,
+    Roulette,
+}
+
+/// Run a function generic over the game for `$room`.
+macro_rules! per_room {
+    ($room:expr, $function:ident($($argument:expr),*)) => {
+        match $room {
+            SignedRoom::Sicbo => $function::<sicbo::Room>($($argument),*),
+            SignedRoom::Roulette => $function::<roulette::Room>($($argument),*),
+        }
+    };
+}
+
+impl SignedRoom {
+    fn kinds(self) -> &'static Kinds {
+        match self {
+            Self::Sicbo => &sicbo::Room::KINDS,
+            Self::Roulette => &roulette::Room::KINDS,
+        }
+    }
+
+    fn verify(self, proof: &Value, pinned_key: Option<&str>) -> Result<Value, String> {
+        match self {
+            Self::Sicbo => sicbo::verify_with_key(proof, pinned_key),
+            Self::Roulette => roulette::verify_room_with_key(proof, pinned_key),
+        }
+    }
+}
 
 /// Accept a bare proof or the `{proof, receipt}` download envelope. A separately
 /// supplied receipt takes precedence, matching the offline CLI's `--receipt`.
@@ -17,25 +51,27 @@ pub fn verify_document_with_key(
     external_receipt: Option<&Value>,
     pinned_key: Option<&str>,
 ) -> Result<Value, String> {
-    let recovery = is_wager_recovery(document);
-    let pending = (recovery && document["proof"].is_null()).then(|| {
-        if document["roster"].is_null() {
-            json!({"kind": sicbo::ACCEPTANCE_KIND, "acceptance": document["acceptance"]})
-        } else {
-            json!({"kind": sicbo::ROSTER_KIND, "roster": document["roster"]})
-        }
-    });
+    let signed = signed_room(document);
+    let recovery = signed.filter(|room| is_wager_recovery(document, room.kinds()));
+    let pending = recovery
+        .filter(|_| document["proof"].is_null())
+        .map(|room| {
+            let kinds = room.kinds();
+            if document["roster"].is_null() {
+                json!({"kind": kinds.acceptance, "acceptance": document["acceptance"]})
+            } else {
+                json!({"kind": kinds.roster, "roster": document["roster"]})
+            }
+        });
     let proof = pending
         .as_ref()
         .unwrap_or_else(|| document.get("proof").unwrap_or(document));
-    let signed_sicbo = has_signed_sicbo(document);
-    let result = if signed_sicbo {
-        crate::sicbo::verify_with_key(proof, pinned_key)?
-    } else {
-        if pinned_key.is_some() {
-            return Err("Proof does not contain signed Sic Bo evidence".into());
+    let result = match signed {
+        Some(room) => room.verify(proof, pinned_key)?,
+        None if pinned_key.is_some() => {
+            return Err("Proof does not contain signed room evidence".into())
         }
-        crate::verify(proof)?
+        None => crate::verify(proof)?,
     };
     let mut result = replay_completion(document, proof, result)?;
     if let Some(opening) = document.get("private_roster") {
@@ -77,30 +113,36 @@ pub fn verify_document_with_key(
     let receipt = external_receipt
         .or_else(|| document.get("receipt"))
         .filter(|r| !r.is_null());
-    let wager = if recovery {
+    let wager = if let Some(room) = recovery {
         if document.get("proof").is_none()
             || document.get("roster").is_none()
             || document["acceptance"].is_null()
         {
-            return Err("Incomplete Sic Bo wager recovery document".into());
+            return Err(format!(
+                "Incomplete {} wager recovery document",
+                room.kinds().name
+            ));
         }
-        let roster = roster_evidence(proof);
+        let roster = roster_evidence(proof, room.kinds());
         if &document["roster"] != roster {
             return Err("Recovered roster differs from the proof".into());
         }
-        Some(verify_wager_status(
-            proof,
-            &document["acceptance"],
-            pinned_key,
+        Some(per_room!(
+            room,
+            verify_wager_status(proof, &document["acceptance"], pinned_key)
         )?)
     } else {
         None
     };
-    let receipt_match = match receipt {
-        Some(receipt) if receipt["kind"] == crate::sicbo::ACCEPTANCE_KIND => {
-            match_signed_wager(proof, receipt)?
-        }
-        Some(receipt) if proof["kind"] == crate::baccarat::shuffle::GAME => {
+    let signed_wager = receipt.and_then(|receipt| {
+        [SignedRoom::Sicbo, SignedRoom::Roulette]
+            .into_iter()
+            .find(|room| receipt["kind"] == room.kinds().acceptance)
+            .map(|room| (room, receipt))
+    });
+    let receipt_match = match (signed_wager, receipt) {
+        (Some((room, receipt)), _) => per_room!(room, match_signed_wager(proof, receipt))?,
+        (None, Some(receipt)) if proof["kind"] == crate::baccarat::shuffle::GAME => {
             match_receipt(proof, receipt)?;
             if external_receipt.is_some() {
                 "commitment_only"
@@ -108,8 +150,8 @@ pub fn verify_document_with_key(
                 "not_provided"
             }
         }
-        Some(receipt) => match_receipt(proof, receipt)?,
-        None => wager
+        (None, Some(receipt)) => match_receipt(proof, receipt)?,
+        (None, None) => wager
             .as_ref()
             .map_or("not_provided", |(_, status)| wager_match(status)),
     };
@@ -118,11 +160,15 @@ pub fn verify_document_with_key(
         "receipt_match": receipt_match,
         "observed_match": if observed_match { "matched" } else { "not_provided" },
         "result": result,
-        "evidence_key": if signed_sicbo {
+        "evidence_key": if signed.is_some() {
             if pinned_key.is_some() { "pinned" } else { "supplied_with_proof" }
         } else { "not_applicable" },
         "scope": "Checks the published algorithm and supplied receipt. A local receipt is not a signed timestamp, ledger audit, availability guarantee, or proof of the deployed binary."
     });
+    if proof["kind"] == roulette::ROOM_GAME && roulette::is_unsigned_payout(proof) {
+        let scope = response["scope"].as_str().unwrap_or_default();
+        response["scope"] = json!(format!("{scope}{}", roulette::UNSIGNED_PAYOUT_SCOPE));
+    }
     if let Some((revision, status)) = wager {
         response["wager_revision"] = json!(revision);
         response["wager_status"] = json!(status);
@@ -163,27 +209,44 @@ fn replay_completion(document: &Value, proof: &Value, mut result: Value) -> Resu
     Ok(result)
 }
 
-fn is_wager_recovery(document: &Value) -> bool {
-    document["kind"] == sicbo::RECOVERY_KIND
+fn is_wager_recovery(document: &Value, kinds: &Kinds) -> bool {
+    document["kind"] == kinds.recovery
         || (document.get("roster").is_some() && document.get("proof").is_some())
 }
 
-pub fn has_signed_sicbo(document: &Value) -> bool {
-    if is_wager_recovery(document) {
-        return true;
-    }
+/// The game of a document's signed room evidence: a wager recovery record, a
+/// roster, acceptance or void exported on its own, or a settled round proof
+/// carrying its `audit`.
+pub fn signed_room(document: &Value) -> Option<SignedRoom> {
     let proof = document.get("proof").unwrap_or(document);
     let kind = proof["kind"].as_str();
-    matches!(
-        kind,
-        Some(crate::sicbo::VOID_KIND | crate::sicbo::ACCEPTANCE_KIND | crate::sicbo::ROSTER_KIND)
-    ) || kind == Some("sicbo-room") && proof.get("audit").is_some()
+    let rooms = [SignedRoom::Sicbo, SignedRoom::Roulette];
+    rooms
+        .into_iter()
+        .find(|room| {
+            let kinds = room.kinds();
+            document["kind"] == kinds.recovery
+                || kind.is_some_and(|kind| {
+                    [kinds.void, kinds.acceptance, kinds.roster].contains(&kind)
+                        || (kind == kinds.room && proof.get("audit").is_some())
+                })
+        })
+        .or_else(|| {
+            // A `{roster, proof}` record without its recovery kind.
+            (document.get("roster").is_some() && document.get("proof").is_some()).then_some(
+                if kind == Some(roulette::ROOM_GAME) {
+                    SignedRoom::Roulette
+                } else {
+                    SignedRoom::Sicbo
+                },
+            )
+        })
 }
 
-fn roster_evidence(proof: &Value) -> &Value {
+fn roster_evidence<'a>(proof: &'a Value, kinds: &Kinds) -> &'a Value {
     match proof["kind"].as_str() {
-        Some("sicbo-room") => &proof["audit"]["roster"],
-        Some(sicbo::ROSTER_KIND | sicbo::VOID_KIND) => &proof["roster"],
+        Some(kind) if kind == kinds.room => &proof["audit"]["roster"],
+        Some(kind) if kind == kinds.roster || kind == kinds.void => &proof["roster"],
         _ => &Value::Null,
     }
 }
@@ -192,22 +255,27 @@ fn signed_evidence(value: &Value) -> Result<SignedEvidence, String> {
     serde_json::from_value(value.clone()).map_err(|error| error.to_string())
 }
 
-fn verify_wager_status(
+fn verify_wager_status<G: Game>(
     proof: &Value,
     value: &Value,
     pinned_key: Option<&str>,
 ) -> Result<(u64, &'static str), String> {
+    let kinds = &G::KINDS;
+    let name = kinds.name;
     let acceptance = signed_evidence(value)?;
-    let roster_value = roster_evidence(proof);
-    let proof_key = match proof["kind"].as_str() {
-        Some(sicbo::VOID_KIND) => proof["terminal"]["public_key"].as_str(),
-        Some(sicbo::ACCEPTANCE_KIND) => proof["acceptance"]["public_key"].as_str(),
-        _ => roster_value["public_key"].as_str(),
+    let roster_value = roster_evidence(proof, kinds);
+    let void = proof["kind"] == kinds.void;
+    let proof_key = if void {
+        proof["terminal"]["public_key"].as_str()
+    } else if proof["kind"] == kinds.acceptance {
+        proof["acceptance"]["public_key"].as_str()
+    } else {
+        roster_value["public_key"].as_str()
     };
     let key = pinned_key
         .or(proof_key)
-        .ok_or("Missing Sic Bo evidence key")?;
-    let claim = sicbo::verify_acceptance(&acceptance, key)?;
+        .ok_or_else(|| format!("Missing {name} evidence key"))?;
+    let claim = room_evidence::verify_acceptance::<G>(&acceptance, key)?;
     if let Some(bettor) = proof["audit"]
         .get("acceptance")
         .filter(|bettor| !bettor.is_null())
@@ -216,8 +284,8 @@ fn verify_wager_status(
             return Err("Settled wager differs from the supplied signed acceptance".into());
         }
     }
-    if proof["kind"] == sicbo::VOID_KIND {
-        let terminal: sicbo::Terminal = signed_evidence(&proof["terminal"])?.verify(key)?;
+    if void {
+        let terminal: Terminal<G::Outcome> = signed_evidence(&proof["terminal"])?.verify(key)?;
         if claim.round_id != terminal.round_id
             || claim.commitment != terminal.commitment
             || claim.accepted_at_ms > terminal.recorded_at_ms
@@ -226,20 +294,22 @@ fn verify_wager_status(
         }
     }
     let status = if !roster_value.is_null() {
-        let roster = sicbo::verify_roster(&signed_evidence(roster_value)?, key)?;
-        if sicbo::acceptance_in_roster(&acceptance, &claim, &roster)? {
+        let roster = room_evidence::verify_roster::<G>(&signed_evidence(roster_value)?, key)?;
+        if room_evidence::acceptance_in_roster::<G>(&acceptance, &claim, &roster)? {
             "active"
         } else if claim.wager.is_none() && claim.accepted_at_ms <= roster.locked_at_ms {
             "accepted_cancellation"
         } else {
             "not_in_locked_roster"
         }
-    } else if proof["kind"] == sicbo::VOID_KIND {
+    } else if void {
         "void_without_roster"
-    } else if proof["kind"] == sicbo::ACCEPTANCE_KIND && proof["acceptance"] == *value {
+    } else if proof["kind"] == kinds.acceptance && proof["acceptance"] == *value {
         "pending_roster"
     } else {
-        return Err("Signed Sic Bo acceptance requires matching round evidence".into());
+        return Err(format!(
+            "Signed {name} acceptance requires matching round evidence"
+        ));
     };
     Ok((claim.revision, status))
 }
@@ -252,12 +322,59 @@ fn wager_match(status: &str) -> &'static str {
     }
 }
 
-fn match_signed_wager(proof: &Value, receipt: &Value) -> Result<&'static str, String> {
-    let (_, status) = verify_wager_status(proof, &receipt["acceptance"], None)?;
+fn match_signed_wager<G: Game>(proof: &Value, receipt: &Value) -> Result<&'static str, String> {
+    // A signed acceptance exists only for a round with signed evidence.
+    if proof["kind"] == G::KINDS.room && proof.get("audit").is_none_or(Value::is_null) {
+        return Err(format!("missing signed {} proof", G::KINDS.name));
+    }
+    let (_, status) = verify_wager_status::<G>(proof, &receipt["acceptance"], None)?;
     if status == "not_in_locked_roster" {
-        return Err("Signed Sic Bo acceptance is absent from this roster".into());
+        return Err(format!(
+            "Signed {} acceptance is absent from this roster",
+            G::KINDS.name
+        ));
     }
     Ok(wager_match(status))
+}
+
+/// A void names the round and commitment the saved receipt was made against.
+fn match_void<G: Game>(proof: &Value, receipt: &Value) -> Result<&'static str, String> {
+    let terminal = signed_evidence(&proof["terminal"])?;
+    let claim: Terminal<G::Outcome> = terminal.verify(&terminal.public_key)?;
+    if receipt["terms"]["kind"] == G::KINDS.room
+        && receipt["commitment"]["commitment"] == claim.commitment
+        && receipt["commitment"]["draw_id"] == claim.round_id
+    {
+        Ok("commitment_only")
+    } else {
+        Err("Void differs from the saved commitment".into())
+    }
+}
+
+/// A signed payout proof settles the wager revision, unit and seed the bettor
+/// saved before betting.
+fn match_signed_terms<G: Game>(proof: &Value, receipt: &Value) -> Result<(), String> {
+    let name = G::KINDS.name;
+    let audit = &proof["audit"];
+    let acceptance = signed_evidence(&audit["acceptance"])?;
+    let key = audit["roster"]["public_key"]
+        .as_str()
+        .ok_or_else(|| format!("Missing {name} evidence key"))?;
+    let claim = room_evidence::verify_acceptance::<G>(&acceptance, key)?;
+    let terms = &receipt["terms"];
+    if terms["round_id"] != claim.round_id
+        || terms["bet_revision"]
+            .as_u64()
+            .and_then(|revision| revision.checked_add(1))
+            != Some(claim.revision)
+        || terms["unit"] != json!(claim.unit)
+        || receipt["client_seed"] != json!(claim.client_seed)
+    {
+        return Err(format!(
+            "{name} proof differs from the saved wager revision, unit or seed"
+        ));
+    }
+    Ok(())
 }
 
 /// Match the independently supplied game display against the replay.
@@ -342,18 +459,10 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
     }
     let kind = proof["kind"].as_str().ok_or("Missing proof kind")?;
     let terms = &receipt["terms"];
-    if kind == crate::sicbo::VOID_KIND {
-        let terminal: crate::evidence::SignedEvidence =
-            serde_json::from_value(proof["terminal"].clone()).map_err(|error| error.to_string())?;
-        let claim: crate::sicbo::Terminal = terminal.verify(&terminal.public_key)?;
-        return if terms["kind"] == "sicbo-room"
-            && receipt["commitment"]["commitment"] == claim.commitment
-            && receipt["commitment"]["draw_id"] == claim.round_id
-        {
-            Ok("commitment_only")
-        } else {
-            Err("Void differs from the saved commitment".into())
-        };
+    for room in [SignedRoom::Sicbo, SignedRoom::Roulette] {
+        if kind == room.kinds().void {
+            return per_room!(room, match_void(proof, receipt));
+        }
     }
     if terms["kind"] != kind {
         return Err("Saved receipt game does not match".into());
@@ -585,7 +694,9 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
             "sicbo-room" | "yuxiaxie-room" | crate::roulette::ROOM_GAME
         ) {
             // A public proof has no wager to compare, including when one was refused.
-            if proof.get("stake").is_none() {
+            if proof.get("stake").is_none()
+                && !(kind == roulette::ROOM_GAME && roulette::is_unsigned_payout(proof))
+            {
                 return Ok("commitment_only");
             }
             let seed = receipt["client_seed"]
@@ -599,24 +710,10 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
             }
         }
         if kind == "sicbo-room" && proof.get("stake").is_some() {
-            let audit = proof.get("audit").ok_or("Missing signed Sic Bo proof")?;
-            let acceptance = signed_evidence(&audit["acceptance"])?;
-            let key = audit["roster"]["public_key"]
-                .as_str()
-                .ok_or("Missing Sic Bo evidence key")?;
-            let claim = sicbo::verify_acceptance(&acceptance, key)?;
-            if terms["round_id"] != claim.round_id
-                || terms["bet_revision"]
-                    .as_u64()
-                    .and_then(|revision| revision.checked_add(1))
-                    != Some(claim.revision)
-                || terms["unit"] != json!(claim.unit)
-                || receipt["client_seed"] != json!(claim.client_seed)
-            {
-                return Err(
-                    "Sic Bo proof differs from the saved wager revision, unit or seed".into(),
-                );
+            if proof.get("audit").is_none() {
+                return Err("Missing signed Sic Bo proof".into());
             }
+            match_signed_terms::<sicbo::Room>(proof, receipt)?;
             match (
                 terms["unit"].as_str(),
                 proof.get("jackpot_seed"),
@@ -627,6 +724,16 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
                 (Some("practice"), None, None) => {}
                 _ => return Err("Jackpot proof differs from the saved wager unit or seed".into()),
             }
+        }
+        // Rounds settled before roulette rooms signed their evidence carry none;
+        // the bettor's own receipt time bounds when such a round can have run.
+        if kind == roulette::ROOM_GAME && roulette::is_unsigned_payout(proof) {
+            let observed = receipt["observed_at_ms"]
+                .as_u64()
+                .ok_or("Missing or invalid receipt time")?;
+            roulette::check_unsigned_receipt_time(&reveal, observed)?;
+        } else if kind == roulette::ROOM_GAME && proof.get("stake").is_some() {
+            match_signed_terms::<roulette::Room>(proof, receipt)?;
         }
         if crate::solo::supports(kind) {
             crate::solo::match_terms(proof, terms)?;

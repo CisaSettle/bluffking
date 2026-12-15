@@ -11,6 +11,8 @@
 use crate::beacon::{self, Beacon};
 use crate::evidence::SignedEvidence;
 use crate::proof::{self, seed_bytes, sha256_fields, Reveal};
+use crate::room_evidence::{self, Game, Kinds};
+pub use crate::room_evidence::{Audit, Roster, WalletUnit};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -60,70 +62,38 @@ pub const ROSTER_KIND: &str = "sicbo-roster-v1";
 pub const VOID_KIND: &str = "sicbo-void-v1";
 pub const SETTLEMENT_KIND: &str = "sicbo-settled-v1";
 
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WalletUnit {
-    Beans,
-    Practice,
+/// The room's signed evidence chain ([`crate::room_evidence`]).
+pub struct Room;
+impl Game for Room {
+    const KINDS: Kinds = Kinds {
+        name: "Sic Bo",
+        room: "sicbo-room",
+        acceptance: ACCEPTANCE_KIND,
+        recovery: RECOVERY_KIND,
+        roster: ROSTER_KIND,
+        void: VOID_KIND,
+        settlement: SETTLEMENT_KIND,
+        hash_domain: b"bluffking-sicbo-evidence-v1",
+    };
+    type Wager = Wager;
+    type Outcome = [u8; 3];
+    fn valid_wager(wager: &Wager) -> bool {
+        (MIN_STAKE..=MAX_STAKE).contains(&wager.stake)
+    }
+    fn scheduled(locked_at_ms: i64, beacon_round: u64) -> Result<bool, String> {
+        Ok(beacon_round == roster_round(locked_at_ms)?)
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Acceptance {
-    pub kind: String,
-    pub round_id: String,
-    pub commitment: String,
-    pub accepted_at_ms: i64,
-    pub revision: u64,
-    pub unit: WalletUnit,
-    /// A per-revision salt conceals the stake and revision in the public hash.
-    pub nonce: String,
-    pub wager: Option<Wager>,
-    pub client_seed: Option<String>,
-}
+pub type Acceptance = room_evidence::Acceptance<Wager>;
+/// A settlement signs its dice as `dice`.
+pub type Terminal = room_evidence::Terminal<[u8; 3]>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wager {
     pub side: Side,
     pub stake: i64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Roster {
-    pub kind: String,
-    pub round_id: String,
-    pub commitment: String,
-    pub locked_at_ms: i64,
-    /// Only rosters of the pulse-scheduled rounds (2026-11-28 to 12-02).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub beacon_round: Option<u64>,
-    pub active_receipts: Vec<String>,
-    pub player_seeds: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Terminal {
-    pub kind: String,
-    pub round_id: String,
-    pub commitment: String,
-    pub recorded_at_ms: i64,
-    pub reason: Option<String>,
-    pub roster_hash: Option<String>,
-    pub dice: Option<[u8; 3]>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Audit {
-    pub roster: SignedEvidence,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub beacon: Option<Beacon>,
-    pub terminal: SignedEvidence,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub acceptance: Option<SignedEvidence>,
 }
 
 /// The pulse a pulse-scheduled roster had to wait for: the first at least
@@ -136,12 +106,7 @@ pub fn roster_round(locked_at_ms: i64) -> Result<u64, String> {
 }
 
 pub fn evidence_hash(evidence: &SignedEvidence) -> String {
-    hex::encode(sha256_fields(&[
-        b"bluffking-sicbo-evidence-v1",
-        evidence.public_key.as_bytes(),
-        evidence.payload.as_bytes(),
-        evidence.signature.as_bytes(),
-    ]))
+    room_evidence::evidence_hash::<Room>(evidence)
 }
 
 /// The client seed of a roster that rolls as soon as it locks: only the
@@ -163,28 +128,7 @@ pub fn beacon_client_seed(roster: &SignedEvidence, beacon: &Beacon) -> Result<St
 }
 
 pub fn verify_roster(evidence: &SignedEvidence, key: &str) -> Result<Roster, String> {
-    let claim: Roster = evidence.verify(key)?;
-    let _ = proof::dealer_client_seed("sicbo-room", &claim.player_seeds)?;
-    let scheduled = match claim.beacon_round {
-        Some(round) => round == roster_round(claim.locked_at_ms)?,
-        None => true,
-    };
-    if claim.kind != ROSTER_KIND
-        || !scheduled
-        || claim.active_receipts.len() > MAX_ROOM_SEEDS
-        || claim.active_receipts.len() < claim.player_seeds.len()
-        || !claim
-            .active_receipts
-            .windows(2)
-            .all(|pair| pair[0] < pair[1])
-        || claim
-            .active_receipts
-            .iter()
-            .any(|hash| seed_bytes(hash).is_err())
-    {
-        return Err("invalid Sic Bo roster".into());
-    }
-    Ok(claim)
+    room_evidence::verify_roster::<Room>(evidence, key)
 }
 
 pub fn draw_audited(
@@ -194,18 +138,14 @@ pub fn draw_audited(
     expected_public_key: &str,
     player_seeds: &[String],
 ) -> Result<[u8; 3], String> {
-    let claim = verify_roster(roster, expected_public_key)?;
+    let claim =
+        room_evidence::reveal_roster::<Room>(reveal, roster, expected_public_key, player_seeds)?;
     let client_seed = match (claim.beacon_round, beacon) {
         (None, None) => roster_client_seed(&claim.player_seeds)?,
         (Some(round), Some(beacon)) if round == beacon.round => beacon_client_seed(roster, beacon)?,
         _ => return Err("Sic Bo roster and beacon differ".into()),
     };
-    if reveal.commitment.game != "sicbo-room"
-        || claim.round_id != reveal.commitment.draw_id
-        || claim.commitment != reveal.commitment.commitment
-        || claim.player_seeds != player_seeds
-        || reveal.client_seed != client_seed
-    {
+    if reveal.client_seed != client_seed {
         return Err("Sic Bo reveal does not match its signed roster and beacon".into());
     }
     let mut entropy = reveal.entropy()?;
@@ -213,83 +153,13 @@ pub fn draw_audited(
 }
 
 pub fn verify_acceptance(evidence: &SignedEvidence, key: &str) -> Result<Acceptance, String> {
-    let claim: Acceptance = evidence.verify(key)?;
-    let valid_wager = match (&claim.wager, &claim.client_seed) {
-        (Some(wager), Some(seed)) => {
-            (MIN_STAKE..=MAX_STAKE).contains(&wager.stake) && seed_bytes(seed).is_ok()
-        }
-        (None, None) => true,
-        _ => false,
-    };
-    if claim.kind != ACCEPTANCE_KIND
-        || claim.revision == 0
-        || seed_bytes(&claim.nonce).is_err()
-        || seed_bytes(&claim.commitment).is_err()
-        || !valid_wager
-    {
-        return Err("invalid Sic Bo wager acceptance".into());
-    }
-    Ok(claim)
-}
-
-pub(crate) fn acceptance_in_roster(
-    evidence: &SignedEvidence,
-    claim: &Acceptance,
-    roster: &Roster,
-) -> Result<bool, String> {
-    if claim.round_id != roster.round_id || claim.commitment != roster.commitment {
-        return Err("Sic Bo roster differs from the signed acceptance".into());
-    }
-    if !roster.active_receipts.contains(&evidence_hash(evidence)) {
-        return Ok(false);
-    }
-    if claim.accepted_at_ms > roster.locked_at_ms
-        || !claim
-            .client_seed
-            .as_ref()
-            .is_some_and(|seed| roster.player_seeds.contains(seed))
-    {
-        return Err("Invalid active Sic Bo wager in the signed roster".into());
-    }
-    Ok(true)
+    room_evidence::verify_acceptance::<Room>(evidence, key)
 }
 
 /// Verifies a void independently of the room or a settlement history row.
 pub fn verify_void(value: &Value, key: &str) -> Result<Value, String> {
-    let evidence: SignedEvidence =
-        serde_json::from_value(value["terminal"].clone()).map_err(|error| error.to_string())?;
-    let terminal: Terminal = evidence.verify(key)?;
-    let reason = terminal.reason.as_deref();
-    if terminal.kind != VOID_KIND
-        || terminal.dice.is_some()
-        || !matches!(
-            reason,
-            Some("server_restart" | "room_closed" | "invalid_draw")
-        )
-        || value["round_id"].as_str() != Some(&terminal.round_id)
-        || seed_bytes(&terminal.commitment).is_err()
-    {
-        return Err("invalid Sic Bo void".into());
-    }
-    if let Some(roster) = value.get("roster").filter(|v| !v.is_null()) {
-        let roster: SignedEvidence =
-            serde_json::from_value(roster.clone()).map_err(|error| error.to_string())?;
-        let claim = verify_roster(&roster, key)?;
-        if claim.round_id != terminal.round_id
-            || claim.commitment != terminal.commitment
-            || terminal.recorded_at_ms < claim.locked_at_ms
-            || terminal.roster_hash.as_deref() != Some(&evidence_hash(&roster))
-        {
-            return Err("Sic Bo void does not match its roster".into());
-        }
-    } else if terminal.roster_hash.is_some() {
-        return Err("missing Sic Bo void roster".into());
-    }
-    Ok(value.clone())
+    room_evidence::verify_void::<Room>(value, key)
 }
-
-/// Room seats (humans and AI) bound how many player seeds a round can list.
-const MAX_ROOM_SEEDS: usize = 8;
 
 /// Replay the three dice from the verified seed transcript.
 pub fn draw(reveal: &Reveal, player_seeds: &[String]) -> Result<[u8; 3], String> {
@@ -386,23 +256,8 @@ pub fn verify(value: &Value) -> Result<Value, String> {
 }
 
 pub fn verify_with_key(value: &Value, pinned_key: Option<&str>) -> Result<Value, String> {
-    if value["kind"] == ROSTER_KIND {
-        let evidence: SignedEvidence =
-            serde_json::from_value(value["roster"].clone()).map_err(|error| error.to_string())?;
-        let claim = verify_roster(&evidence, pinned_key.unwrap_or(&evidence.public_key))?;
-        return serde_json::to_value(claim).map_err(|error| error.to_string());
-    }
-    if value["kind"] == ACCEPTANCE_KIND {
-        let evidence: SignedEvidence = serde_json::from_value(value["acceptance"].clone())
-            .map_err(|error| error.to_string())?;
-        let claim = verify_acceptance(&evidence, pinned_key.unwrap_or(&evidence.public_key))?;
-        return serde_json::to_value(claim).map_err(|error| error.to_string());
-    }
-    if value["kind"] == VOID_KIND {
-        let key = pinned_key
-            .or_else(|| value["terminal"]["public_key"].as_str())
-            .ok_or("missing Sic Bo evidence key")?;
-        return verify_void(value, key);
+    if let Some(verified) = room_evidence::verify_standalone::<Room>(value, pinned_key) {
+        return verified;
     }
     let proof: Proof = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
     if proof.kind != proof.reveal.commitment.game {
@@ -423,37 +278,16 @@ pub fn verify_with_key(value: &Value, pinned_key: Option<&str>) -> Result<Value,
             key,
             seeds,
         )?;
-        let terminal: Terminal = audit.terminal.verify(key)?;
         let drawn_at_ms = match &audit.beacon {
             Some(pulse) => beacon::round_time_ms(pulse.round),
             None => audit.roster.verify::<Roster>(key)?.locked_at_ms,
         };
-        if terminal.kind != SETTLEMENT_KIND
-            || terminal.round_id != proof.reveal.commitment.draw_id
-            || terminal.commitment != proof.reveal.commitment.commitment
-            || terminal.recorded_at_ms < drawn_at_ms
-            || terminal.reason.is_some()
-            || terminal.roster_hash.as_deref() != Some(&evidence_hash(&audit.roster))
-            || terminal.dice != Some(dice)
-        {
-            return Err("Sic Bo settlement does not match the reveal".into());
-        }
-        if let Some(acceptance) = &audit.acceptance {
-            let roster: Roster = audit.roster.verify(key)?;
-            let claim = verify_acceptance(acceptance, key)?;
-            if !acceptance_in_roster(acceptance, &claim, &roster)?
-                || claim.wager
-                    != proof
-                        .side
-                        .zip(proof.stake)
-                        .map(|(side, stake)| Wager { side, stake })
-            {
-                return Err("Sic Bo wager acceptance is not in the signed roster".into());
-            }
-            verified_bettor = Some(claim);
-        } else if proof.stake.is_some() {
-            return Err("missing Sic Bo wager acceptance".into());
-        }
+        room_evidence::verify_settlement::<Room>(audit, key, &proof.reveal, dice, drawn_at_ms)?;
+        let wager = proof
+            .side
+            .zip(proof.stake)
+            .map(|(side, stake)| Wager { side, stake });
+        verified_bettor = room_evidence::verify_bettor::<Room>(audit, key, wager.as_ref())?;
         dice
     } else {
         if pinned_key.is_some() {
@@ -610,7 +444,7 @@ mod signed_tests {
             recorded_at_ms: beacon::round_time_ms(pulse.round),
             reason: None,
             roster_hash: Some(evidence_hash(&roster)),
-            dice: Some(dice),
+            outcome: Some(dice),
         };
         let mut proof = payout_proof(&reveal, dice, &seeds, Side::Big, 100);
         add_jackpot(
@@ -700,7 +534,7 @@ mod signed_tests {
             "terminal": signer.sign(&Terminal {
                 kind: VOID_KIND.into(),
                 reason: Some("server_restart".into()),
-                dice: None,
+                outcome: None,
                 ..settled
             }).unwrap(),
         });
