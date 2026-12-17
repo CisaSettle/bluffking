@@ -74,6 +74,8 @@ pub trait DealerRoom: Send + Sync + Sized + 'static {
     const GAME: &'static str;
     /// `game_catalog` code the round records are keyed by.
     const CATALOG: i16;
+    /// An optional history projection for receipts that refer to round evidence.
+    const RECORD_DETAIL: Option<&'static str> = None;
     /// Seats per room, humans and AI co-bettors together.
     const MAX_MEMBERS: usize;
     /// The smallest wager: a gold-bean room seats only a player whose
@@ -1273,6 +1275,7 @@ impl<R: DealerRoom> DealerTable<R> {
         }
         let hand =
             (self.beans() && !deltas.is_empty()).then(|| crate::card_settlement::HandRecord {
+                private_room: true,
                 session_id: Some(self.state().history_session_id),
                 id: round.round_id,
                 room_code: self.saved.code.clone(),
@@ -2048,9 +2051,9 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
             }
             Cmd::Game(DealerDone::Wager(done)) => self.publish_persisted_wager(done),
             Cmd::Game(DealerDone::Tip(tip)) => self.tipped(tip).await,
-            Cmd::ModeratorReminder { target } => {
+            Cmd::ModeratorReminder { target, copy } => {
                 if self.saved.seats.seat_of(target).is_some() {
-                    let (zh, en) = crate::table_warning::reminder();
+                    let (zh, en) = copy;
                     let payload = self.reminders.notice(zh, en);
                     self.fan_out(&payload, None);
                 }

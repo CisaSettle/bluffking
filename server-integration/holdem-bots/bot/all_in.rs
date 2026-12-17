@@ -421,19 +421,22 @@ fn pools(
             }
             // Uncertainty about the postflop action can restore the initial
             // range. It cannot introduce a private hand with zero prior mass.
-            let prior = reach.map(|_| weights.clone());
-            let prior_at = |i: usize| prior.as_ref().map_or(1.0, |w| w[i]);
+            let mut prior = reach.map(|_| weights.clone());
             let last = history.iter().rposition(|a| a.seat == seat.seat);
             let facing_wager = history.iter().rposition(|a| {
                 a.street == ctx.street && Some(a.seat) == ctx.last_aggressor_seat && a.increased_bet
             });
-            // A flop or turn shove takes its floor only when it leaves this
-            // player heads-up with the shover; multiway pots keep the narrowed
-            // range.
+            // Match shove_read::tabled: count opponents at the wager. A fold
+            // behind a multiway shove cannot turn it into a heads-up sample.
             let shoved_now = seat.all_in
                 && last
                     .is_some_and(|i| history[i].increased_bet && history[i].street == ctx.street);
-            let heads_up = ctx.table.live_opponents(ctx.seat) == Some(1);
+            let heads_up = ctx.table.live_opponents(ctx.seat) == Some(1)
+                && last.is_some_and(|i| {
+                    !history[i + 1..]
+                        .iter()
+                        .any(|a| a.action == PlayerAction::Fold)
+                });
             let over_wager = last.is_some_and(|i| history[i].to_call_before > 0);
             let shove_floor = match ctx.street {
                 _ if !shoved_now => None,
@@ -476,6 +479,17 @@ fn pools(
                     continue;
                 }
                 let terminal_shove = seat.all_in && a.increased_bet && Some(index) == last;
+                // Keep the flop bettor's range within each turn band. Restoring
+                // the initial prior here gives discarded hands full bluff weight.
+                if terminal_shove
+                    && shove_floor.is_some()
+                    && a.street == Street::Turn
+                    && history[..index]
+                        .iter()
+                        .any(|x| x.seat == seat.seat && x.street == Street::Flop && x.increased_bet)
+                {
+                    prior = Some(weights.clone());
+                }
                 let deep = terminal_shove
                     .then(|| deep_reshove_prior(ctx, index))
                     .flatten();
@@ -539,6 +553,7 @@ fn pools(
             // always judged against some bluffs; it cannot justify a call at
             // a real price by itself.
             let total: f64 = weights.iter().sum();
+            let prior_at = |i: usize| prior.as_ref().map_or(1.0, |w| w[i]);
             if let Some(floor) = shove_floor.filter(|_| total > 0.0) {
                 let be = engine::eval::board_eval(ctx.board);
                 let ranks: Vec<_> = combos
@@ -1739,6 +1754,268 @@ mod reach_tests {
     }
 
     #[test]
+    fn turn_barrel_replay() {
+        use engine::PlayerAction::*;
+        // Public prefixes only. No shover cards, river, personal stats or squid forecast.
+        // Cases 1 and 3 have folds behind the shove. Case 2 is heads-up throughout.
+        static BOARDS: std::sync::LazyLock<[BoardCards; 7]> = std::sync::LazyLock::new(|| {
+            [
+                [32, 42, 50, 29],
+                [34, 21, 8, 20],
+                [21, 30, 32, 41],
+                [43, 49, 50, 39],
+                [13, 1, 45, 10],
+                [10, 5, 0, 40],
+                [27, 2, 39, 32],
+            ]
+            .map(|codes| {
+                let [a, b, c, d] = codes.map(|n| crate::persist::card_from_code(n).unwrap());
+                BoardCards {
+                    flop: Some([a, b, c]),
+                    turn: Some(d),
+                    river: None,
+                }
+            })
+        });
+        let bet = |n| Raise { amount: Chips(n) };
+        for (dealer, stacks, board, hole, seat, price, expected, actions) in [
+            (
+                4,
+                [309700, 165734, 66732, 321834, 101000, 417401],
+                &BOARDS[0],
+                [43, 35],
+                5,
+                284700,
+                Fold,
+                vec![
+                    bet(1600),
+                    Call,
+                    bet(6400),
+                    Call,
+                    Call,
+                    Fold,
+                    Call,
+                    Fold,
+                    Check,
+                    bet(18600),
+                    Fold,
+                    Call,
+                    Call,
+                    Check,
+                    AllIn,
+                    Fold,
+                ],
+            ),
+            (
+                0,
+                [670054, 280492, 95974, 57131, 74000, 176138],
+                &BOARDS[1],
+                [16, 18],
+                5,
+                140938,
+                Fold,
+                vec![
+                    Call,
+                    bet(1900),
+                    bet(11000),
+                    Fold,
+                    Fold,
+                    Fold,
+                    Fold,
+                    Call,
+                    Check,
+                    bet(24200),
+                    Call,
+                    Check,
+                    AllIn,
+                ],
+            ),
+            (
+                3,
+                [166833, 171575, 73400, 69100, 383600, 51092],
+                &BOARDS[2],
+                [2, 35],
+                4,
+                153533,
+                Fold,
+                vec![
+                    Call,
+                    bet(1900),
+                    Call,
+                    Call,
+                    Call,
+                    Call,
+                    Call,
+                    Check,
+                    Check,
+                    bet(11400),
+                    Fold,
+                    Call,
+                    Call,
+                    Call,
+                    Fold,
+                    Check,
+                    AllIn,
+                    Fold,
+                    Fold,
+                ],
+            ),
+            (
+                1,
+                [170267, 36267, 46800, 84150, 86296, 207732],
+                &BOARDS[3],
+                [15, 40],
+                4,
+                72096,
+                AllIn,
+                vec![
+                    bet(1600),
+                    bet(4600),
+                    Call,
+                    Fold,
+                    Fold,
+                    Call,
+                    Call,
+                    Check,
+                    Check,
+                    bet(9600),
+                    Fold,
+                    Call,
+                    Fold,
+                    Check,
+                    AllIn,
+                ],
+            ),
+            (
+                1,
+                [100200, 71800, 75600, 75200, 99200, 70000],
+                &BOARDS[4],
+                [37, 3],
+                2,
+                63800,
+                AllIn,
+                vec![
+                    bet(1600),
+                    Call,
+                    Fold,
+                    Call,
+                    Fold,
+                    Call,
+                    Check,
+                    Check,
+                    Check,
+                    bet(10200),
+                    Call,
+                    Fold,
+                    Fold,
+                    Check,
+                    AllIn,
+                ],
+            ),
+            (
+                5,
+                [165550, 100150, 197500, 50950, 193900, 239150],
+                &BOARDS[5],
+                [49, 39],
+                2,
+                141750,
+                Fold,
+                vec![
+                    Call,
+                    Call,
+                    Call,
+                    bet(7400),
+                    Call,
+                    Call,
+                    Fold,
+                    Fold,
+                    Fold,
+                    bet(16400),
+                    Fold,
+                    Call,
+                    AllIn,
+                ],
+            ),
+            (
+                4,
+                [159800, 100950, 198300, 58950, 184150, 245050],
+                &BOARDS[6],
+                [29, 35],
+                4,
+                124200,
+                Call,
+                vec![
+                    Call,
+                    bet(1900),
+                    Call,
+                    Call,
+                    bet(8000),
+                    Fold,
+                    Fold,
+                    Call,
+                    Call,
+                    Fold,
+                    bet(27600),
+                    Fold,
+                    Call,
+                    AllIn,
+                ],
+            ),
+        ] {
+            let mut game = GameHand::new_with_rng(
+                stacks
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, n)| (PlayerId(i as u64), Chips(n), i as u8))
+                    .collect(),
+                dealer,
+                Chips(400),
+                Chips(200),
+                PokerRng::from_seed_bytes([53; 32]),
+            )
+            .with_forced_straddle(Chips(800));
+            game.start().unwrap();
+            for action in actions {
+                act(&mut game, action);
+            }
+            let card = |n| crate::persist::card_from_code(n).unwrap();
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    assert_eq!(ctx.seat, seat);
+                    assert_eq!(ctx.to_call.0.min(ctx.stack_chips), price);
+                    ctx.big_blind = 400;
+                    ctx.has_straddle = true;
+                    ctx.last_aggressor_seat = Some(0);
+                    ctx.plain_cash = false;
+                    ctx.board = board;
+                    ctx.hole = HoleCards::new(card(hole[0]), card(hole[1]));
+                    ctx.all_in_public = Some(AllInPublic {
+                        contributions: ctx
+                            .table
+                            .seats
+                            .iter()
+                            .map(|s| (s.seat, stacks[usize::from(s.seat)] - s.stack))
+                            .collect(),
+                        shared_ante: None,
+                        mushrooms: Some(MushroomPublic {
+                            small_blind: ctx.sb_seat,
+                            planted: (0..6)
+                                .map(|i| (i, if i == dealer as u8 { 8000 } else { 4000 }))
+                                .collect(),
+                        }),
+                        squid: None,
+                    });
+                    let stats = std::collections::HashMap::new();
+                    let decision = defend(ctx, &OpponentModel::new(&stats));
+                    assert_eq!(decision, Some(expected), "call price {price}");
+                },
+            );
+        }
+    }
+
+    #[test]
     fn deep_river_overbet_replay_folds_two_pair_and_prices_the_nuts() {
         use engine::PlayerAction::*;
 
@@ -1871,9 +2148,9 @@ mod reach_tests {
                 squid.remaining = 1;
                 assert_eq!(defend(ctx, &model), Some(Call));
                 // With the nuts, calling earns one unit from each of seven
-                // losers. Folding pays twelve units to the six-mark winner.
+                // losers. Folding pays 6 × 3 units to the six-mark winner.
                 let delta = ctx.all_in_evidence.unwrap().squid_call_minus_fold.unwrap();
-                assert!((delta - 19.0 * 40_000.0).abs() < 1e-6, "{delta}");
+                assert!((delta - 25.0 * 40_000.0).abs() < 1e-6, "{delta}");
             },
         );
     }

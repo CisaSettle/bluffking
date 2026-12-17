@@ -23,18 +23,11 @@
 //! seat's discards stay hidden until it looks or its cards are shown.
 //!
 //! Admission funds the ante and one looked minimum call. Later actions are
-//! limited by the remaining stack; folding stays available. When the remaining
-//! stack cannot cover more than a call, all-in pays what is left and immediately
-//! shows down every remaining hand. Any action exhausting a live player's stack
-//! also ends betting with a showdown. A full call keeps a seat in whatever each
-//! opponent's own turn cost (blind or looked price, raise or compare), so
-//! everything paid before that seat's turn is one ordinary ZJH pot. Only the
-//! last turn can be short: an all-in below the call price covers each live
-//! opponent's payment since its previous turn up to the level it reached, and
-//! the uncovered rest goes back to its payer or to a side pot among the live
-//! opponents who paid it. A raise that empties the stack has its part above
-//! the call price returned, as nobody could answer it. The all-in seat's own
-//! chips are never returned.
+//! limited by the remaining stack. An exhausting raise opens one final
+//! response per live opponent, even at the round limit. Only those payments
+//! and the raise are layered by blind-equivalent price. Earlier money stays
+//! in the main pot. Outside this response cycle an exhausting call still
+//! ends betting immediately and covers bets since the caller's last turn.
 
 use std::collections::HashSet;
 
@@ -226,11 +219,17 @@ impl Participant {
 pub enum Action {
     Look,
     /// 五选三: keep these three `dealt` slots.
-    Pick { keep: [u8; 3] },
+    Pick {
+        keep: [u8; 3],
+    },
     Call,
-    Raise { level: u64 },
+    Raise {
+        level: u64,
+    },
     Fold,
-    Compare { target: usize },
+    Compare {
+        target: usize,
+    },
     AllIn,
 }
 
@@ -368,11 +367,21 @@ pub struct Hand {
     pub level: u64,
     pub pot: u64,
     pub log: Vec<LogEntry>,
-    /// `(viewer seat, target seat)` pairs revealed by a compare.
+    /// Both directions of each compare, for end-of-hand access.
     reveals: HashSet<(usize, usize)>,
     showdown_seats: Vec<usize>,
+    /// Final raise followed by calls, in action order. Keep the multiplier
+    /// at payment time: a blind player can still look after paying.
+    final_bets: Option<Vec<FinalBet>>,
     pub outcome: Option<Outcome>,
     pub zk: Option<super::fairness::Stored>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct FinalBet {
+    idx: usize,
+    amount: u64,
+    mult: u64,
 }
 
 enum AllInLayer {
@@ -466,6 +475,7 @@ impl Hand {
             log,
             reveals: HashSet::new(),
             showdown_seats: Vec::new(),
+            final_bets: None,
             outcome: None,
             zk: None,
             players,
@@ -521,6 +531,12 @@ impl Hand {
         self.players.iter().filter(|p| p.active()).count()
     }
 
+    fn committed(&self, idx: usize) -> bool {
+        self.final_bets
+            .as_ref()
+            .is_some_and(|bets| bets.iter().any(|b| b.idx == idx))
+    }
+
     pub fn legal(&self, seat: usize) -> Legal {
         let Ok(idx) = self.idx(seat) else {
             return Legal::default();
@@ -535,7 +551,7 @@ impl Hand {
         let mut legal = Legal {
             can_look: !p.looked,
             can_pick: p.looked && !p.picked(),
-            can_fold: true,
+            can_fold: !self.committed(idx),
             ..Legal::default()
         };
         if self.to_act != idx {
@@ -550,6 +566,9 @@ impl Hand {
         let available = p.stack_start - p.contributed;
         legal.call_cost = (unit <= available).then_some(unit);
         legal.all_in_cost = (unit >= available).then_some(available);
+        if self.final_bets.is_some() {
+            return legal;
+        }
         let next = self.level / self.cfg.ante + 1;
         let max = (available / mult / self.cfg.ante).min(self.cfg.level_cap() / self.cfg.ante);
         legal.raises = (next..=max)
@@ -629,6 +648,9 @@ impl Hand {
                 return Ok(());
             }
             Action::Fold => {
+                if self.committed(idx) {
+                    return Err(ActionError::NotYourTurn);
+                }
                 self.players[idx].folded = true;
                 self.log.push(LogEntry::Fold { seat, timeout });
                 if self.active_count() == 1 {
@@ -661,7 +683,8 @@ impl Hand {
             }
             Action::Raise { level } => {
                 let mult = self.cfg.bet_multiplier(self.players[idx].looked);
-                let valid = level > self.level
+                let valid = self.final_bets.is_none()
+                    && level > self.level
                     && level <= self.cfg.level_cap()
                     && level.is_multiple_of(self.cfg.ante);
                 if !valid {
@@ -669,6 +692,9 @@ impl Hand {
                 }
                 let amount = level * mult;
                 self.pay(idx, amount)?;
+                if self.players[idx].contributed == self.players[idx].stack_start {
+                    self.final_bets = Some(Vec::new());
+                }
                 exhausted.paid = amount;
                 self.level = level;
                 self.log.push(LogEntry::Raise {
@@ -678,7 +704,7 @@ impl Hand {
                 });
             }
             Action::Compare { target } => {
-                if self.round < 2 {
+                if self.final_bets.is_some() || self.round < 2 {
                     return Err(ActionError::CompareNotAllowed);
                 }
                 let t = self.idx(target).map_err(|_| ActionError::InvalidTarget)?;
@@ -705,10 +731,22 @@ impl Hand {
                 self.pay(idx, amount)?;
                 exhausted.paid = amount;
                 self.log.push(LogEntry::AllInShowdown { seat, amount });
-                self.finish_showdown(Some(exhausted));
-                return Ok(());
+                if self.final_bets.is_none() {
+                    self.finish_showdown(Some(exhausted));
+                    return Ok(());
+                }
             }
             Action::Look | Action::Pick { .. } | Action::Fold => unreachable!(),
+        }
+        if let Some(bets) = &mut self.final_bets {
+            let p = &self.players[idx];
+            bets.push(FinalBet {
+                idx,
+                amount: exhausted.paid,
+                mult: self.cfg.bet_multiplier(p.looked),
+            });
+            self.advance();
+            return Ok(());
         }
         self.players[idx].last_acted_round = self.round;
         if self.active_count() == 1 {
@@ -723,9 +761,8 @@ impl Hand {
         Ok(())
     }
 
-    /// Initiator `idx` against `t`: the loser is out (a tie loses for the
-    /// initiator) and the pair see each other's cards, a blind winner's only
-    /// once it is no longer blind (`visible_cards`). Returns the winner seat.
+    /// A tie eliminates the initiator. Record the pair for the result view;
+    /// during play only the winner may see the other hand.
     fn resolve_compare(&mut self, idx: usize, t: usize) -> usize {
         let initiator_wins = rules::compare(&self.players[idx].value, &self.players[t].value)
             == std::cmp::Ordering::Greater;
@@ -784,6 +821,14 @@ impl Hand {
         while self.players[next].folded {
             next = (next + 1) % n;
         }
+        if self.final_bets.is_some() {
+            if self.committed(next) {
+                self.finish_showdown(None);
+            } else {
+                self.to_act = next;
+            }
+            return;
+        }
         if self.players[next].last_acted_round >= self.round {
             self.round += 1;
             if self.round > self.cfg.max_rounds {
@@ -833,8 +878,10 @@ impl Hand {
             .position(|p| p.seat == self.dealer_seat)
             .unwrap_or(0);
         winners.sort_by_key(|&i| (i + n - dealer_idx - 1) % n);
-        let (awards, pot_winners, returned) = if let Some(exhausted) = exhausted {
-            self.all_in_awards(dealer_idx, exhausted)
+        let (awards, pot_winners, returned) = if let Some(bets) = &self.final_bets {
+            self.all_in_awards(dealer_idx, self.final_layers(bets, self.pot))
+        } else if let Some(exhausted) = exhausted {
+            self.all_in_awards(dealer_idx, self.all_in_layers(exhausted, self.pot))
         } else {
             let mut awards = vec![0; n];
             self.split_award(self.pot, &winners, &mut awards);
@@ -946,7 +993,18 @@ impl Hand {
             required: self.unit(idx),
             mark: self.log.len(),
         };
-        self.all_in_layers(exhausted, self.pot + left)
+        let layers = if let Some(bets) = &self.final_bets {
+            let mut projected = bets.clone();
+            projected.push(FinalBet {
+                idx,
+                amount: left,
+                mult: self.cfg.bet_multiplier(p.looked),
+            });
+            self.final_layers(&projected, self.pot + left)
+        } else {
+            self.all_in_layers(exhausted, self.pot + left)
+        };
+        layers
             .into_iter()
             .map(|layer| match layer {
                 AllInLayer::Return { idx: owner, amount } if owner == idx => amount as f64,
@@ -998,6 +1056,28 @@ impl Hand {
             }
         }
         let covered = u128::from(cover) * u128::from(level);
+        self.split_layers(pot, &since, covered)
+    }
+
+    fn final_layers(&self, bets: &[FinalBet], pot: u64) -> Vec<AllInLayer> {
+        let payments: Vec<_> = bets
+            .iter()
+            .map(|b| {
+                let level =
+                    u128::from(b.amount) * u128::from(self.cfg.look_mult) / u128::from(b.mult);
+                (b.idx, b.amount, level)
+            })
+            .collect();
+        let covered = payments.iter().map(|p| p.2).min().expect("opening raise");
+        self.split_layers(pot, &payments, covered)
+    }
+
+    fn split_layers(
+        &self,
+        pot: u64,
+        since: &[(usize, u64, u128)],
+        covered: u128,
+    ) -> Vec<AllInLayer> {
         // Chips of one payment below scaled level `x`.
         let below = |amount: u64, reached: u128, x: u128| -> u64 {
             if reached == 0 || x >= reached {
@@ -1019,7 +1099,7 @@ impl Hand {
         for threshold in thresholds {
             let mut amount = 0;
             let mut payers: Vec<usize> = Vec::new();
-            for &(payer, chips, reached) in &since {
+            for &(payer, chips, reached) in since {
                 if reached < threshold {
                     continue;
                 }
@@ -1041,21 +1121,15 @@ impl Hand {
                 },
             });
         }
-        // A raise that empties the stack outran every opponent's answer.
-        let unanswered = ex.paid - cover;
-        if unanswered > 0 {
-            layers.push(AllInLayer::Return {
-                idx: ex.idx,
-                amount: unanswered,
-            });
-        }
         // Folded seats' chips are dead money for the best live hand.
-        let eligible: Vec<usize> = (0..self.players.len()).filter(|&i| live(i)).collect();
+        let eligible: Vec<usize> = (0..self.players.len())
+            .filter(|&i| self.players[i].active())
+            .collect();
         layers.insert(
             0,
             AllInLayer::Award {
                 eligible,
-                amount: pot - side_total - unanswered,
+                amount: pot - side_total,
             },
         );
         layers
@@ -1066,13 +1140,13 @@ impl Hand {
     fn all_in_awards(
         &mut self,
         dealer_idx: usize,
-        exhausted: Exhausted,
+        layers: Vec<AllInLayer>,
     ) -> (Vec<u64>, Vec<usize>, u64) {
         let n = self.players.len();
         let mut awards = vec![0; n];
         let mut pot_winners = Vec::new();
         let mut returned = 0;
-        for layer in self.all_in_layers(exhausted, self.pot) {
+        for layer in layers {
             let (eligible, amount) = match layer {
                 AllInLayer::Return { idx, amount } => {
                     awards[idx] += amount;
@@ -1107,11 +1181,7 @@ impl Hand {
         (awards, pot_winners, returned)
     }
 
-    pub(super) fn own_or_compared(
-        &self,
-        viewer: Option<usize>,
-        target: usize,
-    ) -> bool {
+    pub(super) fn own_or_compared(&self, viewer: Option<usize>, target: usize) -> bool {
         viewer.is_some_and(|seat| seat == target || self.reveals.contains(&(seat, target)))
     }
 
@@ -1134,18 +1204,26 @@ impl Hand {
         true
     }
 
-    /// Cards `target` holds as seen by `viewer` (`None` = spectator). A seat
-    /// sees its own cards once it looked, once it is out of the hand (folded or
-    /// lost a compare) and after the hand; a blind compare winner stays blind.
-    /// The compare loser sees a blind winner's cards only under that same
-    /// condition: otherwise a second account (or a colluder) that lost on
-    /// purpose could tell the winner its cards while it keeps the blind price.
+    /// A loser could relay the winner's cards to someone still playing. Keep
+    /// the direction of each comparison even if its winner later looks, folds
+    /// or loses another compare. Own cards and public discards are independent.
     fn visible_participant(&self, viewer: Option<usize>, target: usize) -> Option<&Participant> {
         let p = self.participant(target)?;
-        let unblind = p.looked || p.folded || self.finished();
-        let private = unblind && self.own_or_compared(viewer, target);
-        let shown = self.showdown_seats.contains(&target);
-        (private || shown).then_some(p)
+        let visible = if self.finished() {
+            self.own_or_compared(viewer, target) || self.showdown_seats.contains(&target)
+        } else if viewer == Some(target) {
+            p.looked || p.folded
+        } else {
+            p.lost_compare
+                && self.own_or_compared(viewer, target)
+                && self.log.iter().rev().any(|event| {
+                    matches!(*event,
+                        LogEntry::Compare { seat, target: other, winner, .. }
+                        if Some(winner) == viewer && (seat == target || other == target)
+                    )
+                })
+        };
+        visible.then_some(p)
     }
 
     pub fn visible_cards(&self, viewer: Option<usize>, target: usize) -> Option<[Card; 3]> {
@@ -1178,5 +1256,198 @@ impl Hand {
             Some(keep) => (keep, true),
             None => (p.best_keep(self.cfg.wild()), false),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn deal(stacks: &[u64]) -> Hand {
+        let cfg = HandConfig {
+            ante: 1,
+            max_rounds: 1,
+            bonus: BonusConfig {
+                straight_flush: 0,
+                leopard: 0,
+            },
+            wild_rank: None,
+            jokers: false,
+            wild_bonus: false,
+            compare_mult: 2,
+            look_mult: 2,
+            bet_cap_antes: 500,
+            five_pick: false,
+        };
+        let seats: Vec<_> = stacks.iter().copied().enumerate().collect();
+        let deck = rules::full_deck();
+        let cards: Vec<_> = "4s 2d 9c Qh 9h As 2s Qs Jc Ad 5s Ks Kc Th 6h"
+            .split_whitespace()
+            .map(|code| *deck.iter().find(|c| c.code() == code).unwrap())
+            .collect();
+        Hand::new(cfg, &seats, 0, &cards).unwrap()
+    }
+
+    #[test]
+    fn compare_loser_waits_for_result_even_if_winner_later_folds_or_loses() {
+        let mut h = deal(&[100; 5]);
+        h.cfg.max_rounds = 3;
+        for seat in [1, 2, 3, 4, 0] {
+            h.apply(seat, Action::Call).unwrap();
+        }
+        h.apply(1, Action::Look).unwrap();
+        h.apply(1, Action::Compare { target: 0 }).unwrap();
+        assert_eq!(h.visible_cards(Some(0), 0), Some(h.players[0].cards));
+        assert_eq!(h.visible_cards(Some(1), 0), Some(h.players[0].cards));
+        assert_eq!(h.visible_cards(Some(0), 1), None);
+        assert_eq!(h.visible_cards(None, 0), None);
+
+        let mut folded = h.clone();
+        folded.apply(1, Action::Fold).unwrap();
+        assert!(!folded.finished());
+        assert_eq!(folded.visible_dealt(Some(0), 1), None);
+
+        // Seat 1 beats seat 2 as the target, then loses to seat 3.
+        h.apply(2, Action::Compare { target: 1 }).unwrap();
+        h.apply(3, Action::Compare { target: 1 }).unwrap();
+        assert!(!h.finished());
+        assert_eq!(h.visible_cards(Some(3), 1), Some(h.players[1].cards));
+        assert_eq!(h.visible_cards(Some(1), 2), Some(h.players[2].cards));
+        assert_eq!(h.visible_cards(Some(1), 3), None);
+        for viewer in [Some(0), Some(2), Some(4), None] {
+            assert_eq!(h.visible_cards(viewer, 1), None);
+        }
+        h.apply(4, Action::Fold).unwrap();
+        assert!(h.finished());
+        for seat in [0, 2, 3] {
+            assert_eq!(h.visible_cards(Some(seat), 1), Some(h.players[1].cards));
+            assert_eq!(h.visible_cards(Some(1), seat), Some(h.players[seat].cards));
+        }
+        assert_eq!(h.visible_cards(Some(0), 3), None);
+        assert_eq!(h.visible_cards(Some(4), 1), None);
+        assert_eq!(h.visible_cards(None, 1), None);
+    }
+
+    #[test]
+    fn five_pick_loser_only_gets_public_discards_when_blind_winner_looks() {
+        let cfg = HandConfig {
+            five_pick: true,
+            max_rounds: 3,
+            ..deal(&[100; 3]).cfg
+        };
+        let mut h =
+            Hand::new(cfg, &[(0, 100), (1, 100), (2, 100)], 0, &rules::full_deck()).unwrap();
+        for seat in [1, 2, 0] {
+            h.apply(seat, Action::Call).unwrap();
+        }
+        h.apply(1, Action::Compare { target: 0 }).unwrap();
+        assert!(h.visible_dealt(Some(1), 1).is_none());
+        assert_eq!(h.visible_dealt(Some(1), 0).unwrap().len(), 5);
+        assert_eq!(h.visible_dealt(Some(0), 0).unwrap().len(), 5);
+        assert!(h.visible_dealt(Some(0), 1).is_none());
+        assert!(h.public_discards(1).is_none());
+        h.apply(1, Action::Look).unwrap();
+        assert!(h.public_discards(1).is_some());
+        assert!(h.visible_dealt(Some(0), 1).is_none());
+        assert!(h.visible_cards(Some(0), 1).is_none());
+        h.apply(2, Action::Fold).unwrap();
+        assert_eq!(h.visible_dealt(Some(0), 1).unwrap().len(), 5);
+        assert!(h.visible_dealt(Some(2), 1).is_none());
+    }
+
+    #[test]
+    fn last_seat_shove_waits_even_at_round_limit() {
+        let mut h = deal(&[173, 1000, 1000, 1000, 1000]);
+        for seat in 1..=4 {
+            h.apply(seat, Action::Look).unwrap();
+            h.apply(
+                seat,
+                if seat % 2 == 1 {
+                    Action::Call
+                } else {
+                    Action::Fold
+                },
+            )
+            .unwrap();
+        }
+        h.apply(0, Action::Raise { level: 172 }).unwrap();
+        assert_eq!(h.pot, 181);
+        assert_eq!(h.to_act_seat(), Some(1));
+        assert!(!h.legal(0).can_fold);
+        assert_eq!(h.apply(0, Action::Fold), Err(ActionError::NotYourTurn));
+        assert_eq!(h.legal(1).call_cost, Some(344));
+        assert!(h.legal(1).raises.is_empty());
+        assert_eq!(
+            h.apply(1, Action::Raise { level: 173 }),
+            Err(ActionError::InvalidRaise)
+        );
+        assert_eq!(
+            h.apply(1, Action::Compare { target: 0 }),
+            Err(ActionError::CompareNotAllowed)
+        );
+        assert!(h.showdown_seats.is_empty());
+        let mut folded = h.clone();
+        folded.apply(3, Action::Fold).unwrap();
+        assert_eq!(folded.timeout(), Some(1));
+        let result = folded.outcome.unwrap();
+        assert!(!result.showdown);
+        assert_eq!(result.deltas[0], (0, 8));
+        h.apply(1, Action::Call).unwrap();
+        assert_eq!(h.to_act_seat(), Some(3));
+        h.apply(3, Action::Call).unwrap();
+        let result = h.outcome.unwrap();
+        assert!(result.showdown);
+        assert_eq!(result.pot, 869);
+        assert_eq!(result.deltas.iter().map(|p| p.1).sum::<i64>(), 0);
+        assert!(!h
+            .log
+            .iter()
+            .any(|e| matches!(e, LogEntry::UncalledReturn { .. })));
+        assert_eq!(
+            result.deltas,
+            vec![(0, -173), (1, -347), (2, -1), (3, 522), (4, -1)]
+        );
+    }
+
+    #[test]
+    fn short_responses_cover_only_their_share() {
+        let mut h = deal(&[41, 101, 61]);
+        h.apply(1, Action::Raise { level: 100 }).unwrap();
+        h.apply(2, Action::AllIn).unwrap();
+        assert_eq!(h.to_act_seat(), Some(0));
+        h.apply(0, Action::AllIn).unwrap();
+        assert_eq!(
+            h.outcome.unwrap().deltas.iter().map(|p| p.1).sum::<i64>(),
+            0
+        );
+        assert!(h.log.iter().any(|e| matches!(
+            e,
+            LogEntry::UncalledReturn {
+                seat: 1,
+                amount: 40
+            }
+        )));
+        for amount in [123, 40] {
+            assert!(h
+                .log
+                .iter()
+                .any(|e| matches!(e,LogEntry::PotAward{amount:a,..} if *a==amount)));
+        }
+    }
+
+    #[test]
+    fn ordinary_raise_and_short_all_in_keep_existing_prices() {
+        let mut h = deal(&[41, 102]);
+        h.apply(1, Action::Raise { level: 100 }).unwrap();
+        assert!(h.legal(1).can_fold);
+        h.apply(0, Action::AllIn).unwrap();
+        assert!(h.outcome.unwrap().showdown);
+        assert!(h.log.iter().any(|e| matches!(
+            e,
+            LogEntry::UncalledReturn {
+                seat: 1,
+                amount: 60
+            }
+        )));
     }
 }

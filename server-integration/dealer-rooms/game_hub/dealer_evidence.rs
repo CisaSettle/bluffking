@@ -514,19 +514,21 @@ pub(crate) async fn persist_settled<R: AuditedRoom>(
     tx: &mut PgConnection,
     round: &DealerRound<R>,
     audit: &RoundAudit,
-    mut proof: Value,
+    proof: Value,
 ) -> sqlx::Result<()> {
-    let audit = audit
-        .proof(None)
-        .ok_or_else(|| sqlx::Error::Protocol("settled round lacks its evidence".into()))?;
-    proof["audit"] = json!(&audit);
+    // The signed roster and terminal already have dedicated columns.
+    let (Some(roster), Some(terminal)) = (&audit.roster, &audit.terminal) else {
+        return Err(sqlx::Error::Protocol(
+            "settled round lacks its evidence".into(),
+        ));
+    };
     let persisted = sqlx::query(
         "UPDATE dealer_round_evidence SET terminal=$3,settled_proof=$4 \
          WHERE round_id=$1 AND roster=$2 AND terminal IS NULL AND game=$5",
     )
     .bind(round.round_id)
-    .bind(sqlx::types::Json(&audit.roster))
-    .bind(sqlx::types::Json(&audit.terminal))
+    .bind(sqlx::types::Json(roster))
+    .bind(sqlx::types::Json(terminal))
     .bind(&proof)
     .bind(R::GAME)
     .execute(&mut *tx)
@@ -538,8 +540,8 @@ pub(crate) async fn persist_settled<R: AuditedRoom>(
              WHERE round_id=$1 AND roster=$2 AND terminal=$3 AND settled_proof=$4 AND game=$5)",
         )
         .bind(round.round_id)
-        .bind(sqlx::types::Json(&audit.roster))
-        .bind(sqlx::types::Json(&audit.terminal))
+        .bind(sqlx::types::Json(roster))
+        .bind(sqlx::types::Json(terminal))
         .bind(&proof)
         .bind(R::GAME)
         .fetch_one(tx)
@@ -565,9 +567,10 @@ pub(crate) async fn round_proof<R: AuditedRoom>(
 ) -> Response {
     let kinds = &R::Rules::KINDS;
     let result = sqlx::query_as::<_, (Value, Option<Value>, Option<Value>, Option<Value>)>(
-        "SELECT wager.receipt, evidence.roster, evidence.terminal, evidence.settled_proof \
+        "SELECT wager.receipt, evidence.roster, evidence.terminal, \
+                public.dealer_draw_proof(evidence.settled_proof, evidence.roster, evidence.terminal) \
          FROM dealer_wager_evidence wager \
-         LEFT JOIN dealer_round_evidence evidence USING(round_id) \
+         LEFT JOIN dealer_round_evidence evidence USING(round_id,game) \
          WHERE wager.round_id=$1 AND wager.user_id=$2 AND ($3::bigint IS NULL OR wager.revision=$3) \
            AND wager.game=$4 \
          ORDER BY wager.revision DESC LIMIT 1",

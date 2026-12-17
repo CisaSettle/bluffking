@@ -3164,6 +3164,7 @@ dependencies = [
  "uuid",
  "x509-parser",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]

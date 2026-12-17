@@ -165,6 +165,7 @@ pub struct Proof {
     player_seeds: Vec<String>,
     jackpots: BTreeSet<Uuid>,
     audit: RoundAudit,
+    revisions: BTreeMap<Uuid, u64>,
     bettor_seeds: BTreeMap<Uuid, String>,
 }
 
@@ -180,6 +181,11 @@ fn settled_dice(
     sign: impl FnOnce(&Terminal) -> Result<SignedEvidence, String>,
 ) -> Result<[u8; 3], String> {
     let audit = &mut state.extra.audit;
+    if state.bets.keys().any(|uid| {
+        !audit.receipts.contains_key(uid) || !matches!(state.bet_revisions.get(uid), Some(1..))
+    }) {
+        return Err("missing Sic Bo wager revision or receipt".into());
+    }
     let roster = audit.roster.as_ref().ok_or("missing Sic Bo roster")?;
     let reveal = &mut state.extra.fairness;
     reveal.client_seed = sicbo::roster_client_seed(&state.extra.round_seeds)?;
@@ -232,7 +238,12 @@ fn settle_round(
             }
         }
     }
-    let audit = state.extra.audit.clone();
+    // Keep personal acceptances on the live state for reconnects only.
+    let audit = RoundAudit {
+        roster: state.extra.audit.roster.clone(),
+        terminal: state.extra.audit.terminal.clone(),
+        ..RoundAudit::default()
+    };
     let mut fairness = sicbo::draw_proof(&state.extra.fairness, dice, &state.extra.round_seeds);
     fairness["audit"] = json!(audit.proof(None));
     state.add_history(
@@ -248,6 +259,7 @@ fn settle_round(
         player_seeds: state.extra.round_seeds.clone(),
         jackpots: state.extra.jackpots.clone(),
         audit,
+        revisions: state.bet_revisions.clone(),
         bettor_seeds: state.player_seeds.clone(),
     };
     Some(state.settled(result, bettors, proof))
@@ -257,6 +269,11 @@ impl DealerRoom for SicboRoom {
     const SOLO_PRACTICE: bool = true;
     const GAME: &'static str = "sicbo";
     const CATALOG: i16 = crate::game_catalog::SICBO;
+    const RECORD_DETAIL: Option<&'static str> = Some(
+        "(SELECT d.details FROM game_records r
+          CROSS JOIN LATERAL public.dealer_receipt('sicbo', r.record_id, r.user_id, r.detail) d
+          WHERE r.user_id=$1 AND r.game=page.game AND r.record_id=page.record_id)",
+    );
     const MAX_MEMBERS: usize = MAX_MEMBERS;
     const MIN_STAKE: i64 = MIN_STAKE;
     const MAX_STAKE: i64 = MAX_STAKE;
@@ -383,10 +400,11 @@ impl DealerRoom for SicboRoom {
     }
     fn bettor_receipt(round: &Round, uid: Uuid, wager: &Wager, delta: i64) -> Value {
         let proof = &round.proof;
+        // The round stores the draw and signed evidence once. Only the
+        // bettor's payout and exact acceptance revision belong on their row.
         let mut fields = json!({"side":wager.side,"stake":wager.stake,"won":delta>0,
-            "fairness":draw_games::sicbo::payout_proof(&proof.fairness, round.result.dice,
-                &proof.player_seeds, wager.side, wager.stake)});
-        fields["fairness"]["audit"] = json!(proof.audit.proof(Some(uid)));
+            "wager_revision":proof.revisions[&uid],
+            "fairness":{"side":wager.side,"stake":wager.stake,"won":delta>0,"delta":delta}});
         if round.beans {
             let bonus = if proof.jackpots.contains(&uid) {
                 draw_games::sicbo::JACKPOT_BONUS
@@ -513,6 +531,7 @@ pub(crate) fn settle_fixture(state: &mut State, uid: Uuid) -> Round {
             client_seed: Some(seed.clone()),
         })
         .unwrap();
+    state.bet_revisions.insert(uid, 1);
     let seeds = vec![seed];
     let roster = signer
         .sign(&sicbo::Roster {
