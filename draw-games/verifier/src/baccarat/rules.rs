@@ -27,9 +27,9 @@ pub struct Bets {
 }
 pub const STEP: i64 = 20;
 /// Whole wager per round.
-pub const MAX_TOTAL: i64 = 10_000;
+pub const MAX_TOTAL: i64 = 100_000_000;
 /// Each side-bet area (pairs, 超级6, 龙7, 熊猫8).
-pub const SIDE_MAX: i64 = 1_000;
+pub const SIDE_MAX: i64 = 10_000_000;
 impl Bets {
     fn sides(self) -> [i64; 6] {
         [
@@ -201,6 +201,52 @@ pub fn deal(cards: &mut Vec<u8>) -> Option<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baccarat_round_limit_includes_side_bets() {
+        let bets = Bets {
+            banker: 90_000_000,
+            dragon7: 10_000_000,
+            ..Bets::default()
+        };
+        assert_eq!(bets.total(), Some(100_000_000));
+        assert_eq!(
+            Bets {
+                player: STEP,
+                ..bets
+            }
+            .total(),
+            None
+        );
+        assert_eq!(
+            Bets {
+                banker: 89_999_999,
+                ..bets
+            }
+            .total(),
+            None
+        );
+    }
+
+    #[test]
+    fn baccarat_side_limit_and_dragon7_payout() {
+        let bets = Bets {
+            dragon7: 10_000_000,
+            ..Bets::default()
+        };
+        assert_eq!(bets.total(), Some(10_000_000));
+        assert_eq!(
+            Bets {
+                dragon7: 10_000_020,
+                ..bets
+            }
+            .total(),
+            None
+        );
+        // Player stands on 2 + 4. Banker draws to A + 2 + 4.
+        let outcome = deal(&mut vec![9, 16, 14, 3, 0, 1]).unwrap();
+        assert_eq!(bets.delta(&outcome), 400_000_000);
+    }
 
     #[test]
     fn baccarat_pair_payouts_settle_independently_on_a_tie() {

@@ -2113,7 +2113,6 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
                     &reason,
                     scanned_session.is_some_and(|scan| scan.new_case),
                     crate::anti_collusion::notices::room_scope(R::GAME, &self.saved.code),
-                    &format!("{} 房间 {}", R::GAME, self.saved.code),
                 );
                 if let Some((zh, en)) = message {
                     let payload = self.reminders.notice(zh, en);
