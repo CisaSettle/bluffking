@@ -6,10 +6,13 @@
 //! staked symbol that shows on `k >= 1` dice the bettor wins `k × stake`;
 //! a symbol that shows on no die loses its stake.
 //!
-//! Each new round publishes a fixed close time and the first drand quicknet
-//! pulse at least one second later. Historical seed proofs can still be replayed.
+//! The room commits a fresh server seed before accepting wagers. The signed
+//! roster fixes the active player contributions. No online input is needed.
+//! Previously issued proofs remain independently replayable offline.
 use crate::beacon::{self, Beacon};
+use crate::evidence::SignedEvidence;
 use crate::proof::{self, sha256_fields, Entropy, Reveal};
+use crate::room_evidence::{self, Audit, Game, Kinds};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -58,6 +61,53 @@ pub fn total(bets: &Bets) -> Option<i64> {
     bets.values()
         .try_fold(0i64, |sum, stake| sum.checked_add(*stake))
         .filter(|sum| *sum <= MAX_STAKE)
+}
+
+/// This distinct commitment domain prevents stripping the signed evidence
+/// from a settled draw and presenting it as an unsigned historical proof.
+pub const ROOM_GAME: &str = "yuxiaxie-room-v2";
+pub const ACCEPTANCE_KIND: &str = "yuxiaxie-wager-v1";
+pub const VOID_KIND: &str = "yuxiaxie-void-v1";
+pub const ROSTER_KIND: &str = "yuxiaxie-roster-v1";
+pub const SETTLEMENT_KIND: &str = "yuxiaxie-settled-v1";
+pub const RECOVERY_KIND: &str = "yuxiaxie-wager-recovery-v1";
+pub struct Room;
+impl Game for Room {
+    const KINDS: Kinds = Kinds {
+        name: "Fish Prawn Crab",
+        room: ROOM_GAME,
+        acceptance: ACCEPTANCE_KIND,
+        recovery: RECOVERY_KIND,
+        roster: ROSTER_KIND,
+        void: VOID_KIND,
+        settlement: SETTLEMENT_KIND,
+        hash_domain: b"bluffking-yuxiaxie-evidence-v1",
+    };
+    type Wager = Bets;
+    type Outcome = [u8; 3];
+    fn valid_wager(bets: &Bets) -> bool {
+        total(bets).is_some()
+    }
+}
+
+/// Only the committed reveal and sorted, distinct player seeds feed the dice.
+/// The roster binds every accepted stake to the same round before rolling.
+pub fn draw_audited(
+    reveal: &Reveal,
+    roster: &SignedEvidence,
+    key: &str,
+    seeds: &[String],
+) -> Result<([u8; 3], i64), String> {
+    let claim = room_evidence::reveal_roster::<Room>(reveal, roster, key, seeds)?;
+    if claim.active_receipts.len() != seeds.len() {
+        return Err("Fish Prawn Crab requires one seed per active wager".into());
+    }
+    Ok((proof::dice(reveal, seeds)?, claim.locked_at_ms))
+}
+
+pub fn draw_proof(reveal: &Reveal, seeds: &[String], dice: [u8; 3]) -> Value {
+    json!({"kind": ROOM_GAME, "reveal": reveal, "player_seeds": seeds,
+           "dice": dice, "faces": faces(dice)})
 }
 
 /// Replays three uniform 1..=6 draws from the verified seed transcript.
@@ -172,6 +222,7 @@ struct Proof {
     kind: String,
     reveal: Option<Reveal>,
     player_seeds: Option<Vec<String>>,
+    audit: Option<Audit>,
     plan: Option<Plan>,
     beacon: Option<Beacon>,
     dice: [u8; 3],
@@ -185,8 +236,38 @@ struct Proof {
 /// Checks the commitment, exact dice, faces and (when present) payout.
 /// Returns the reconstructed proof; any changed asserted result is rejected.
 pub fn verify(value: &Value) -> Result<Value, String> {
+    verify_with_key(value, None)
+}
+
+pub fn verify_with_key(value: &Value, pinned_key: Option<&str>) -> Result<Value, String> {
+    if let Some(verified) = room_evidence::verify_standalone::<Room>(value, pinned_key) {
+        return verified;
+    }
     let proof: Proof = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    if proof.kind != ROOM_GAME && (pinned_key.is_some() || proof.audit.is_some()) {
+        return Err("Unexpected signature for a historical Fish Prawn Crab proof".into());
+    }
     let (dice, expected) = match (&*proof.kind, proof.reveal, proof.plan, proof.beacon) {
+        (ROOM_GAME, Some(reveal), None, None) => {
+            let seeds = proof
+                .player_seeds
+                .as_deref()
+                .ok_or("Missing Fish Prawn Crab seeds")?;
+            let audit = proof
+                .audit
+                .as_ref()
+                .ok_or("Missing Fish Prawn Crab signed proof")?;
+            if audit.beacon.is_some() {
+                return Err("Unexpected pulse for a signed Fish Prawn Crab draw".into());
+            }
+            let key = pinned_key.unwrap_or(&audit.roster.public_key);
+            let (dice, locked_at_ms) = draw_audited(&reveal, &audit.roster, key, seeds)?;
+            room_evidence::verify_settlement::<Room>(audit, key, &reveal, dice, locked_at_ms)?;
+            room_evidence::verify_bettor::<Room>(audit, key, proof.bets.as_ref())?;
+            let mut expected = draw_proof(&reveal, seeds, dice);
+            expected["audit"] = json!(audit);
+            (dice, expected)
+        }
         ("yuxiaxie-room", Some(reveal), None, None) => {
             let seeds = proof
                 .player_seeds

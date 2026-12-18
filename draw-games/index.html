@@ -30,7 +30,7 @@
       <article id="zh" lang="zh-CN">
         <h1>彩票与骰宝：公开过程，独立复核</h1>
         <p><code>draw-games/</code> 是现有 BluffKing 开源仓库的子目录。这里公开开奖输入、确定性抽样、中奖计算和购票封盘规则，并提供无需连接 BluffKing 的离线验证器。覆盖定期开奖、刮刮乐、骰宝、鱼虾蟹、百家乐、轮盘、老虎机、水果机、娃娃机和 2048；金豆无现金价值，刮刮乐还可赢取站内会员时长。</p>
-        <p class="notice">定期开奖使用 <code>bluffking-lottery-drand-v5-instant</code>。开奖后可从「我的彩票」下载证明并与购票回执核对。线上组件版本与提交见<a href="https://app.bluffking.ai/release-components.json">发布清单</a>。</p>
+        <p class="notice">定期开奖使用 <code>bluffking-lottery-local-v6-instant</code>。开奖后可从「我的彩票」下载证明并与购票回执核对。线上组件版本与提交见<a href="https://app.bluffking.ai/release-components.json">发布清单</a>。</p>
         <p>代码采用根目录的 <a href="../LICENSE">AGPL-3.0-only 许可证</a>，品牌规则见 <a href="../TRADEMARKS.md">商标说明</a>。仓库不含玩家数据、运行密钥、未揭示种子或未来实际开奖结果。</p>
 
         <h2>三种开奖流程</h2>
@@ -39,19 +39,19 @@
           <tbody>
             <tr><td>骰宝房间</td><td>每轮先承诺服务器种子。下注在内存受理后确认，签名接单凭证持久化后推送给玩家。封盘时签名并保存有效投注名单（接单凭证的加盐哈希及全部下注者的种子，排序），随即开骰。</td><td>用承诺种子和名单中全部下注者的种子复算骰点（锁定时间、凭证盐值不参与开骰），不使用 drand。本人可核对接单凭证与名单中的哈希，也可查询签名作废证明。运营方签名记录了接单和锁定时间。验证器无法区分运营方追加的种子与真人种子，请核对种子数与真人下注人数一致。</td></tr>
             <tr><td>轮盘好友房</td><td>与骰宝房间相同：每轮先承诺服务器种子，签名接单凭证持久化后推送给玩家；截止时签名并保存有效投注名单，随即开奖。</td><td>用承诺种子和名单中全部下注者的种子复算号码与派彩，不使用 drand。签名类型为 <code>roulette-wager-v1</code>、<code>roulette-roster-v1</code>、<code>roulette-settled-v1</code> 和 <code>roulette-void-v1</code>。与骰宝相同，请核对种子数与真人下注人数一致。更早的未签名轮盘证明仍可验证。</td></tr>
-            <tr><td>鱼虾蟹房间</td><td>轮次开始时公布下注截止时间与预先选定的未来 drand 轮次，下注请求绑定这份计划。</td><td>封盘后等待原定轮次，验证签名并复算骰点与派彩。</td></tr>
-            <tr><td>百家乐</td><td>下注前公布牌靴的 Merkle 根和本轮起始位置。</td><td>用局后提供的已发牌索引、盐值和 Merkle 路径核对牌面，复算补牌和胜负。服务器持有整靴。</td></tr>
+            <tr><td>鱼虾蟹房间</td><td>先公布服务器种子承诺，每笔有效投注携带玩家种子。</td><td>封盘时签名锁定名单，按 <code>yuxiaxie-room-v2</code> 复算三颗骰子和本人派彩。</td></tr>
+            <tr><td>百家乐</td><td>先承诺种子，再结合入座玩家种子洗牌，下注前公布牌靴根和起始位置。</td><td>局后核对已发牌与补牌，停用后用洗牌证明复算整靴和烧牌。</td></tr>
             <tr><td>标准炸金花</td><td>先锁定加密牌组和发牌座位，再由玩家随机数共同决定牌序。</td><td>局后用 <code>pf_verify</code> 核对 <code>zjh-pf-shuffle-v2</code> 证明。证明只打开请求者获准看到的牌，服务器在牌局中仍知道牌面。大小王和五选三使用桌内「发牌验证」。</td></tr>
             <tr><td>刮刮乐、单人骰宝</td><td>先取得持久化的服务器种子承诺，再由浏览器安全随机生成 32 字节玩家种子。请求绑定承诺、玩家种子和购买／投注条件，浏览器在请求前保存回执。</td><td>公布服务器种子后，可重算结果及兑奖。刮刮乐单张全部揭示后才公开完整种子；5／10 张批量购买直接揭示。服务器收到玩家种子后能够计算结果，承诺不能强制其继续服务或支付。</td></tr>
-            <tr><td>双色球及其他定期开奖</td><td>游戏、期号（即开奖时间）、协议版本、停售时间、drand 链和未来轮次组成固定计划。服务器在接受彩票前固定该计划，购买回执与票据保存同一计划。</td><td>验证指定轮次的 BLS 签名，按公开算法生成号码。没有可选择的服务器种子；只等待已选轮次，不因服务异常换轮次或改用系统随机数。即使运营方不提供结果，持有相应公共信标仍可自行重算。</td></tr>
+            <tr><td>七种号码彩票</td><td>服务器种子承诺与购买随机输入。</td><td>核对预先保存的承诺，重算号码和奖级。</td></tr>
           </tbody>
         </table>
 
         <h2>定期开奖的固定输入</h2>
-        <p>当前五种定期开奖不再按固定时刻开奖：无人在售时，一次购票即开启新一期，开奖时间为 3 秒后；期号即开奖时间（Unix 毫秒），标签为新加坡时间 <code>YYYYMMDD-HHMMSS</code>。开奖前 1 秒停售，倒计时内的其他购票进入同一期，最后 1 秒内的购票开启下一期；有效票据的购买时间落在 [开奖 − 3 秒, 开奖 − 1 秒) 内。计划协议为 <code>bluffking-lottery-drand-v5-instant</code>。每注价格：双色球、大乐透、快乐8、福彩3D 2 金豆，TOTO 1 金豆；奖金表直接按该价格计（含本金），倍数最高 99。计划选择在开奖时间或之后的第一轮 drand quicknet 信标（倒计时结束后 0–3 秒内公开），而不是请求时的“最新轮次”。</p>
-        <p>固定链标识为 <code>52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971</code>，起始时间为 Unix 秒 <code>1692803367</code>，每轮 3 秒。<a href="verifier/src/beacon.rs">beacon.rs</a> 固定公钥并验证 <code>bls-unchained-g1-rfc9380</code> 签名；随机输入是 <code>SHA-256(signature)</code>，不信任 HTTP 响应自带的随机数字段。</p>
-        <p><a href="verifier/src/lottery.rs">lottery.rs</a> 将计划承诺与信标随机输入绑定；<a href="verifier/src/proof.rs">proof.rs</a> 定义带域区分、长度前缀的 SHA-256 输入和计数器流。范围抽样使用拒绝采样消除取模偏差，无放回抽样使用部分 Fisher–Yates。信标网络仍有门限参与者、时钟与可用性假设，详见 <a href="https://docs.drand.love/docs/security-model/">drand 安全模型</a>。签名验证使用固定版本的 <a href="https://docs.rs/drand-verify/0.6.2/drand_verify/">drand-verify 0.6.2</a>。</p>
-        <p>后台在数据库事务与行锁之外进行有超时、响应大小上限和重试间隔的信标请求。无法取得或验证指定信标时，同一期继续待开奖；已公开计划与已完成结果受持久化约束保护，恢复与重试不另选结果。缺少预先公开计划的期次不进入开奖。</p>
+        <p>首笔购票开启三秒倒计时，开奖前一秒停售。最后一秒内的购买进入下一期。期号是开奖时间的 Unix 毫秒值。</p>
+        <p>服务器预先公布种子承诺。每笔购票用随机请求 UUID 派生一个种子。同一笔购买的多张票只贡献一次。按字典序排序去重后，按游戏标识、服务器种子和购买种子生成随机流。选号、金额和开奖时间不参与抽号。</p>
+        <p><a href="verifier/src/lottery.rs">lottery.rs</a> 定义承诺、抽号与兑奖。<a href="verifier/src/proof.rs">proof.rs</a> 用长度前缀编码、SHA-256 与拒绝采样生成随机流。</p>
+        <p>每一期在本地计算，开奖后公开服务器种子和购买随机输入。历史信标证明仍可离线验证。</p>
 
         <h2>号码与中奖规则</h2>
         <table>
@@ -63,9 +63,10 @@
             <tr><td>刮刮乐</td><td>六个号码和一个幸运号分别从 1–30 抽取，位置倍率为 1、1、2、2、5、10，命中位置相加。每张固定 1 金豆，并额外抽取最多一项奖励：10 金豆（0.1%）、100 金豆（0.04%）或 1,000 金豆（0.01%）。只支持当前福利卡规则。购票时保存结果，号码和额外奖励在完整揭示前按规则隐藏；完整规则见 <a href="verifier/src/scratch.rs">scratch.rs</a>。</td></tr>
             <tr><td>双色球</td><td>1–33 无放回取 6 个红球，独立抽取 1–16 蓝球。</td></tr>
             <tr><td>快乐8</td><td>1–80 无放回取 20 个号码。</td></tr>
+            <tr><td>秒秒彩</td><td>三个独立的 0–9 数字。</td></tr>
             <tr><td>福彩3D</td><td>三个独立的 0–9 数字，支持直选、组三、组六。</td></tr>
             <tr><td>大乐透</td><td>前区 1–35 无放回取 5 个，后区 1–12 独立无放回取 2 个。</td></tr>
-            <tr><td>TOTO</td><td>1–49 无放回取 7 个；前 6 个为正选，第 7 个为额外号码。</td></tr>
+            <tr><td>TOTO / Mark Six</td><td>1–49 无放回取 7 个；前 6 个为正选，第 7 个为额外号码。</td></tr>
           </tbody>
         </table>
         <p>定期开奖的选号规范化、复式注数、倍数、成本和完整练习豆奖表都在 <a href="verifier/src/lottery.rs">lottery.rs</a>。这套库同时被本版本后台与离线验证器引用，避免各自维护一份计算代码。</p>
@@ -78,32 +79,32 @@
 ./draw-games/verifier/target/debug/draw-verify proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
         <ol>
-          <li>在配套客户端保存承诺回执（刮刮乐与骰宝在投注前；五种号码彩票的计划承诺随购买回执返回，在开奖前保存；保存时间不早于选定信标轮次时间的回执，验证器拒绝作为开奖前证据）；开奖后下载证明。客户端可导出 <code>{proof, receipt}</code> 文件；也可分别提供证明与先前保存的回执。</li>
+          <li>在开奖前保存回执。开奖后下载证明，可直接验证浏览器导出的文件，也可另行指定回执。</li>
           <li>验证器重算号码或骰子，并在证明包含投注／票据信息时复核成本与奖金。提供回执时还会比对原承诺、玩家种子及相应投注条件。</li>
           <li>成功输出 <code>outcome: "replayed"</code>；完整核对回执时为 <code>receipt_match: "matched"</code>，只有开奖前承诺一致时为 <code>"commitment_only"</code>，承诺及下注或购票条款一致且缺少玩家种子或票号时为 <code>"terms_only"</code>，未提供时为 <code>"not_provided"</code>。不匹配或证明损坏会输出 <code>"rejected"</code> 并以退出码 1 结束。仅重算成功不代表拥有开奖前的证据。</li>
         </ol>
-        <p>定期开奖提供无需账号的 <code>GET /api/draws/:game/:period/proof</code>，返回 <code>plan</code>、<code>proof</code> 和 <code>proof_status</code>；状态为 <code>pending</code>、<code>available</code> 或 <code>unavailable</code>。这里不公开个人选票与账号信息。游戏历史中的个人票据可合入证明的 <code>ticket</code> 字段，用于核对中奖计算。</p>
-        <p>若运营方不提供开奖证明，从既定链的 <code>https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/{round}</code> 取得计划中的准确轮次，保存为 <code>beacon.json</code>，再运行以下命令。把 <code>GAME</code> 和 <code>PERIOD</code> 换成已保存计划中的游戏名和整数期号。命令检查轮次及签名，再输出可复核的完整开奖证明。</p>
-        <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD beacon.json &gt; proof.json
+        <p>定期开奖提供无需账号的 <code>GET /api/history/draws-proof?game=GAME&amp;period=PERIOD</code>，返回 <code>plan</code>、<code>proof</code> 和 <code>proof_status</code>；状态为 <code>pending</code>、<code>available</code> 或 <code>unavailable</code>。这里不公开个人选票与账号信息。游戏历史中的个人票据可合入证明的 <code>ticket</code> 字段，用于核对中奖计算。</p>
+        <p>从已开奖证明提取 <code>server_seed</code> 和 <code>player_seeds</code>，保存为 JSON 对象 <code>inputs.json</code>。用游戏标识和期号重算。</p>
+        <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD inputs.json &gt; proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
 
-        <p>核对骰宝或轮盘房间签名时，预先保存运营方 Ed25519 公钥（<code>GET /api/history/draw-evidence-key</code>），然后添加参数 <code>--evidence-key TRUSTED_KEY_HEX</code>。登录的下注人可凭轮次编号通过 <code>GET /api/history/sicbo-round-proof?round_id=UUID</code>（轮盘为 <code>GET /api/history/roulette-round-proof?round_id=UUID</code>）查询本人接单凭证、签名名单及结算或作废证明。2026-11-28 起按 drand Quicknet 信标结算的旧轮次仍可验证。</p>
+        <p>鱼虾蟹使用 <code>GET /api/history/yuxiaxie-round-proof?round_id=UUID</code>。核对鱼虾蟹、骰宝或轮盘房间签名时，预先保存运营方 Ed25519 公钥（<code>GET /api/history/draw-evidence-key</code>），然后添加参数 <code>--evidence-key TRUSTED_KEY_HEX</code>。登录的下注人可凭轮次编号通过 <code>GET /api/history/sicbo-round-proof?round_id=UUID</code>（轮盘为 <code>GET /api/history/roulette-round-proof?round_id=UUID</code>）查询本人接单凭证、签名名单及结算或作废证明。2026-11-28 起按 drand Quicknet 信标结算的旧轮次仍可验证。</p>
 
         <h2>证据保存与保证范围</h2>
         <p>浏览器回执只存于当前用户、当前浏览器，最多保留 256 条、30 天；清理浏览器数据或更换设备会影响可用性，需要长期保留时请下载文件。后台彩票票据与开奖证明按现有 30 天策略清理；骰宝房间内历史最多 60 轮，账本沿用服务原有保留策略。这里没有永久保存承诺，也没有全局只追加的公开证明日志。</p>
-        <p>本地回执不是签名时间戳。验证器能检查提供的文件是否符合算法及已保存输入，不能单独证明回执何时出现、谁拥有账号、钱是否实际记入钱包、服务一定完成开奖，或线上运行了哪一个二进制。缺少开奖前回执时，只能复核文件内部的一致性；定期开奖仍可检查固定轮次签名并独立推导结果。骰宝房间和轮盘好友房封盘后立即开奖；最后一颗种子到达后服务器即知结果，能拒收请求或作废一轮，已受理的作废轮次有签名记录。鱼虾蟹等待原定信标轮次。百家乐证明只打开已发牌，服务器持有整靴。本人可从投注历史下载包含已结算投注的证明。</p>
+        <p>开奖证明能核对固定输入和结果。服务器取得全部种子后即可计算结果。验证器不能单独证明所有输入都来自真人、未遗漏其他投注、回执的实际保存时间或钱包是否入账。请保留自己的签名回执并比对流水。</p>
         <p>老虎机判奖和娃娃机抓取资格、结果及派彩在公开规则库中计算。娃娃机浏览器物理动画用于展示开奖结果。名单抽奖在浏览器运行。</p>
 
         <h2>源码导航与构建范围</h2>
         <ul>
-          <li>可独立构建的共用规则库：<a href="verifier/Cargo.toml">Cargo.toml</a>、<a href="verifier/Cargo.lock">Cargo.lock</a>；<a href="verifier/src/proof.rs">承诺、揭示与抽样流</a>、<a href="verifier/src/beacon.rs">信标签名</a>、<a href="verifier/src/lottery.rs">定期开奖与奖表</a>、<a href="verifier/src/scratch.rs">刮刮乐</a>、<a href="verifier/src/sicbo.rs">骰宝</a>、<a href="verifier/src/roulette.rs">轮盘</a>、<a href="verifier/src/room_evidence.rs">房间签名证据链</a>、<a href="verifier/src/yuxiaxie.rs">鱼虾蟹</a>、<a href="verifier/src/baccarat/mod.rs">百家乐发牌证明</a>、<a href="verifier/src/bin/draw-verify.rs">命令行验证器</a>。</li>
+          <li>可独立构建的共用规则库：<a href="verifier/Cargo.toml">Cargo.toml</a>、<a href="verifier/Cargo.lock">Cargo.lock</a>；<a href="verifier/src/proof.rs">承诺、揭示与抽样流</a>、<a href="verifier/src/beacon.rs">历史信标签名</a>、<a href="verifier/src/lottery.rs">定期开奖与奖表</a>、<a href="verifier/src/scratch.rs">刮刮乐</a>、<a href="verifier/src/sicbo.rs">骰宝</a>、<a href="verifier/src/roulette.rs">轮盘</a>、<a href="verifier/src/room_evidence.rs">房间签名证据链</a>、<a href="verifier/src/yuxiaxie.rs">鱼虾蟹</a>、<a href="verifier/src/baccarat/mod.rs">百家乐发牌证明</a>、<a href="verifier/src/bin/draw-verify.rs">命令行验证器</a>。</li>
         </ul>
         <p><code>verifier/</code> 自带工作区，可按上面的命令单独构建；公开仓库根工作区的普通构建不包括它。骰宝房间和轮盘好友房受理下注、锁定名单、开奖和结算的服务端源码见 <a href="../server-integration/dealer-rooms/">server-integration/dealer-rooms/</a>；这些文件引用闭源模块，属于源码公开，不能单独构建。</p>
       </article>
       <article id="en" lang="en" hidden>
         <h1>Lottery and Sicbo: public process, independent replay</h1>
         <p><code>draw-games/</code> is a subdirectory of the existing BluffKing open-source repository. It publishes draw inputs, deterministic sampling, prize calculation and purchase cutoff rules, together with an offline verifier that needs no connection to BluffKing. It covers number lotteries, scratch cards, Sic Bo, Fish Prawn Crab, Baccarat, Roulette, Slots, Fruit Machine, Claw and 2048. Beans have no cash value; scratch cards can also award in-app membership time.</p>
-        <p class="notice">Scheduled draws use <code>bluffking-lottery-drand-v5-instant</code>. Download the proof after the draw from My tickets and compare it with your purchase receipt. See the <a href="https://app.bluffking.ai/release-components.json">live release manifest</a> for component versions and commits.</p>
+        <p class="notice">Scheduled draws use <code>bluffking-lottery-local-v6-instant</code>. Download the proof after the draw from My tickets and compare it with your purchase receipt. See the <a href="https://app.bluffking.ai/release-components.json">live release manifest</a> for component versions and commits.</p>
         <p>Code uses the root <a href="../LICENSE">AGPL-3.0-only license</a>; see the <a href="../TRADEMARKS.md">trademark policy</a>. The repository contains no player data, runtime keys, unrevealed seeds or actual future draw results.</p>
 
         <h2>Three draw flows</h2>
@@ -112,19 +113,19 @@
           <tbody>
             <tr><td>Sicbo rooms</td><td>Each round commits to the server seed. The table acknowledges a wager after accepting it in memory, then sends the signed receipt once it is durable. Closing betting signs and saves the active wager roster (salted receipt hashes plus every bettor's seed, sorted), then rolls at once.</td><td>Replay the dice from the committed seed and every bettor's seed in the roster (the lock time and receipt salts do not feed the dice); no drand pulse is used. Compare your receipt with its roster hash, or recover a signed void by round ID. The operator signs the acceptance and lock times from its own clock. The verifier cannot tell an operator-added seed from a human one, so check that the seed count matches the human bettors.</td></tr>
             <tr><td>Roulette friend rooms</td><td>The same as Sicbo rooms: each round commits to the server seed, and the signed receipt is sent once it is durable. Closing betting signs and saves the active wager roster, then draws at once.</td><td>Replay the pocket and payouts from the committed seed and every bettor's seed in the roster; no drand pulse is used. The evidence kinds are <code>roulette-wager-v1</code>, <code>roulette-roster-v1</code>, <code>roulette-settled-v1</code> and <code>roulette-void-v1</code>. As with Sicbo, check that the seed count matches the human bettors. Older unsigned roulette proofs remain verifiable.</td></tr>
-            <tr><td>Fish Prawn Crab rooms</td><td>The table publishes the betting cutoff and fixed future drand round before the first wager, and each wager names that plan.</td><td>After betting closes the table waits for the scheduled pulse, verifies its signature and derives the dice and payouts.</td></tr>
-            <tr><td>Baccarat</td><td>The table publishes the shoe Merkle root and round start position before betting.</td><td>Use the indexes, salts and Merkle paths for dealt cards to replay the deal and verify the winner. The server holds the shoe.</td></tr>
+            <tr><td>Fish Prawn Crab rooms</td><td>The table commits to a seed and collects bettor seeds.</td><td>At close, replay the signed roster and three dice under <code>yuxiaxie-room-v2</code> and check your payout.</td></tr>
+            <tr><td>Baccarat</td><td>A committed server seed and seated player seeds shuffle the shoe. Its root and start position precede betting.</td><td>Verify dealt cards after play and replay the shuffle and burn after retirement.</td></tr>
             <tr><td>Standard Zha Jin Hua</td><td>The dealer locks the encrypted deck and seat roster before player randomness sets the deal order.</td><td>After play, <code>pf_verify</code> checks the <code>zjh-pf-shuffle-v2</code> proof for cards the requester may see. The server still knows the cards. For Joker and Five Pick Three modes, use Verify dealing in the table menu.</td></tr>
             <tr><td>Scratch cards and solo Sicbo</td><td>Obtain a durable server-seed commitment first, then generate a 32-byte player seed with browser cryptographic randomness. The request binds the commitment, player seed and purchase/wager terms. The browser saves a receipt before sending it.</td><td>The revealed server seed reproduces the result and prize. A single scratch card reveals its full seed only after every spot is open; batches of 5/10 reveal immediately. The server can compute the outcome after receiving the player seed. A commitment cannot compel continued service or payment.</td></tr>
-            <tr><td>SSQ and other scheduled lotteries</td><td>A fixed plan binds the game, period (the draw time), protocol version, sales cutoff, drand chain and future round. The server fixes the plan before accepting a ticket; the purchase receipt and ticket retain that plan.</td><td>Verify the selected round's BLS signature and derive numbers using the published algorithm. There is no selectable server seed. An outage waits for that exact round, with no substitute round or OS-random fallback. Anyone with its public beacon can reconstruct the result even if the operator withholds it.</td></tr>
+            <tr><td>Seven number lotteries</td><td>Server seed commitment and purchase inputs.</td><td>Compare the saved commitment and replay the draw and prizes.</td></tr>
           </tbody>
         </table>
 
         <h2>Fixed scheduled-draw inputs</h2>
-        <p>The five scheduled games no longer draw on a wall-clock schedule. A purchase while nothing is on sale opens a period whose draw is 3 seconds later; the period id is the draw time in Unix milliseconds, labelled <code>YYYYMMDD-HHMMSS</code> in Singapore time. Sales close 1 second before the draw: other purchases during the countdown join the same period, and one in the last second opens the next. A valid ticket was bought within [draw − 3 s, draw − 1 s). The plan protocol is <code>bluffking-lottery-drand-v5-instant</code>. A stake costs 2 beans (SSQ, Daletou, Happy8, Fucai3D) or 1 bean (TOTO); prize tables are stated at that price, stake included, and the multiplier is at most 99. The plan selects the first drand quicknet round scheduled at or after draw time (published 0–3 seconds after the countdown ends), never the relay's “latest” round.</p>
-        <p>The pinned chain is <code>52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971</code>, with genesis Unix second <code>1692803367</code> and a three-second period. <a href="verifier/src/beacon.rs">beacon.rs</a> pins its public key and verifies the <code>bls-unchained-g1-rfc9380</code> signature. Randomness is <code>SHA-256(signature)</code>; the relay's supplied randomness field is not trusted.</p>
-        <p><a href="verifier/src/lottery.rs">lottery.rs</a> binds the plan commitment to beacon randomness. <a href="verifier/src/proof.rs">proof.rs</a> specifies domain-separated, length-prefixed SHA-256 inputs and a counter stream. Rejection sampling removes modulo bias; partial Fisher–Yates samples without replacement. Beacon unpredictability and availability still depend on threshold participants and timing assumptions: see the <a href="https://docs.drand.love/docs/security-model/">drand security model</a>. Signature verification uses pinned <a href="https://docs.rs/drand-verify/0.6.2/drand_verify/">drand-verify 0.6.2</a>.</p>
-        <p>Beacon requests have timeouts, response-size limits and retry spacing, and run outside database transactions and row locks. If the selected beacon cannot be obtained or verified, the same draw remains pending. Persistence constraints protect published plans and completed results; retries and recovery do not choose another result. Periods without a previously published plan do not enter drawing.</p>
+        <p>The first purchase starts a three-second countdown. Sales close one second before the draw. Purchases in that last second enter the next period. The period is the draw time in Unix milliseconds.</p>
+        <p>The server commits to its seed in advance. Each purchase contributes one seed derived from a random request UUID, regardless of ticket count. The draw takes the game identifier, server seed and sorted distinct inputs. Picks, stakes and timestamps do not enter the random stream.</p>
+        <p><a href="verifier/src/lottery.rs">lottery.rs</a> defines the commitment, draw and prizes. <a href="verifier/src/proof.rs">proof.rs</a> implements length-prefixed encoding, SHA-256 and rejection sampling.</p>
+        <p>Draws run locally and disclose the seeds after the draw. Historical beacon proofs can still be checked offline.</p>
 
         <h2>Numbers and prize rules</h2>
         <table>
@@ -136,9 +137,10 @@
             <tr><td>Scratch cards</td><td>Six numbers and one lucky number independently drawn from 1–30; matching positions pay multipliers 1, 1, 2, 2, 5, 10, added together. Each card costs 1 bean and draws at most one extra reward: 10 beans (0.1%), 100 beans (0.04%), or 1,000 beans (0.01%). Only the current reward-card rules are supported. Results are stored at purchase; unopened numbers and the bonus remain hidden until their reveal. See <a href="verifier/src/scratch.rs">scratch.rs</a>.</td></tr>
             <tr><td>SSQ</td><td>Six distinct red balls from 1–33 and one independent blue ball from 1–16.</td></tr>
             <tr><td>Happy8</td><td>Twenty distinct numbers from 1–80.</td></tr>
+            <tr><td>Miaomiao</td><td>Three independent digits from 0–9.</td></tr>
             <tr><td>Fucai3D</td><td>Three independent digits from 0–9; straight, group-three and group-six entries.</td></tr>
             <tr><td>Daletou</td><td>Five distinct front numbers from 1–35 and two independently sampled distinct back numbers from 1–12.</td></tr>
-            <tr><td>TOTO</td><td>Seven distinct numbers from 1–49; the first six are main numbers and the seventh is additional.</td></tr>
+            <tr><td>TOTO / Mark Six</td><td>Seven distinct numbers from 1–49; the first six are main numbers and the seventh is additional.</td></tr>
           </tbody>
         </table>
         <p>Scheduled-game normalization, system-entry stake counts, multipliers, costs and complete practice-bean prize tables are in <a href="verifier/src/lottery.rs">lottery.rs</a>. Both the backend in this snapshot and the offline verifier depend on that same library.</p>
@@ -151,20 +153,20 @@
 ./draw-games/verifier/target/debug/draw-verify proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
         <ol>
-          <li>Save the commitment receipt in the matching client (before the bet for scratch cards and Sicbo; for the five number lotteries the plan commitment comes back with the purchase receipt and is saved before the draw; the verifier rejects a receipt saved at or after the selected beacon round's time as pre-draw evidence), then download the proof after the draw. The client can export a <code>{proof, receipt}</code> bundle; separate proof and previously saved receipt files also work.</li>
+          <li>Save the receipt before the draw. After settlement, download the proof. Verify the browser export directly or supply your receipt separately.</li>
           <li>The verifier reconstructs numbers or dice and, when wager/ticket details are present, recomputes costs and prizes. A supplied receipt is compared with the original commitment, player seed and applicable wager terms.</li>
           <li>Success reports <code>outcome: "replayed"</code>. <code>receipt_match</code> is <code>"matched"</code> for a full receipt match, <code>"commitment_only"</code> when only the commitment can be compared, <code>"terms_only"</code> when the commitment and terms match but the player seed or ticket ID is missing, and <code>"not_provided"</code> when no receipt was supplied. A mismatch or invalid proof reports <code>"rejected"</code> and exits with code 1. Successful replay alone does not establish possession of pre-draw evidence.</li>
         </ol>
-        <p>Scheduled draws expose account-free <code>GET /api/draws/:game/:period/proof</code>, returning <code>plan</code>, <code>proof</code> and <code>proof_status</code>: <code>pending</code>, <code>available</code> or <code>unavailable</code>. This endpoint exposes no private selections or account data. A personal history ticket can be attached as the proof's <code>ticket</code> field to check its prize calculation.</p>
-        <p>If the operator withholds its proof, obtain the exact round from the saved plan at <code>https://api.drand.sh/52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971/public/{round}</code> and save it as <code>beacon.json</code>. Replace <code>GAME</code> and <code>PERIOD</code> below with the saved game's name and integer period. The command verifies the round and signature, then emits a complete draw proof.</p>
-        <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD beacon.json &gt; proof.json
+        <p>Scheduled draws expose account-free <code>GET /api/history/draws-proof?game=GAME&amp;period=PERIOD</code>, returning <code>plan</code>, <code>proof</code> and <code>proof_status</code>: <code>pending</code>, <code>available</code> or <code>unavailable</code>. This endpoint exposes no private selections or account data. A personal history ticket can be attached as the proof's <code>ticket</code> field to check its prize calculation.</p>
+        <p>Save the published <code>server_seed</code> and <code>player_seeds</code> in a JSON object called <code>inputs.json</code>. Supply the game identifier and period to reproduce the result.</p>
+        <pre><code>./draw-games/verifier/target/debug/draw-verify --derive-lottery GAME PERIOD inputs.json &gt; proof.json
 ./draw-games/verifier/target/debug/draw-verify proof.json --receipt pre-draw-receipt.json</code></pre>
 
-        <p>Pin the published Ed25519 evidence key (<code>GET /api/history/draw-evidence-key</code>) in advance and verify Sicbo or roulette room evidence with <code>--evidence-key TRUSTED_KEY_HEX</code>. Participants can fetch their own signed acceptance, the signed roster and the settled or voided round evidence from <code>GET /api/history/sicbo-round-proof?round_id=UUID</code> (roulette: <code>GET /api/history/roulette-round-proof?round_id=UUID</code>). Rounds settled with a drand Quicknet pulse since 2026-11-28 remain verifiable.</p>
+        <p>Fish Prawn Crab uses <code>GET /api/history/yuxiaxie-round-proof?round_id=UUID</code>. Pin the published Ed25519 evidence key (<code>GET /api/history/draw-evidence-key</code>) in advance and verify Sicbo or roulette room evidence with <code>--evidence-key TRUSTED_KEY_HEX</code>. Participants can fetch their own signed acceptance, the signed roster and the settled or voided round evidence from <code>GET /api/history/sicbo-round-proof?round_id=UUID</code> (roulette: <code>GET /api/history/roulette-round-proof?round_id=UUID</code>). Rounds settled with a drand Quicknet pulse since 2026-11-28 remain verifiable.</p>
 
         <h2>Evidence retention and guarantees</h2>
         <p>Browser receipts belong to the current user in that browser, with limits of 256 entries and 30 days. Clearing browser storage or changing devices affects availability; download files for longer retention. Server lottery tickets and draw proofs follow the existing 30-day cleanup policy. Sicbo room history retains up to 60 rounds; ledger records follow the service's existing retention policy. This is neither permanent evidence storage nor a global append-only public proof log.</p>
-        <p>Verification checks the supplied data against the algorithm and saved inputs. A signed Sicbo or roulette receipt attests to the operator's own acceptance time. Sicbo rooms and roulette friend rooms draw as soon as betting closes; once the last seed arrives the server knows the result and may still refuse wagers or void the round. Accepted voided rounds have signed records. A replay alone cannot prove account ownership, wallet credit or the deployed binary. Fish Prawn Crab waits for its fixed beacon round. Baccarat proofs open only dealt cards while the server holds the shoe. Personal betting-history proofs also include the settled wager.</p>
+        <p>The server can compute the outcome once all seeds arrive. The proof checks the supplied inputs and result. It cannot establish who provided each input, completeness of all wagers, the actual receipt time or wallet credit. Save your own receipt and check your ledger.</p>
         <p>The public library calculates slot prizes and claw eligibility, catches and payouts. The browser animates the claw result. The separate name picker runs in the browser.</p>
 
         <h2>Source navigation and build scope</h2>

@@ -34,7 +34,7 @@ pub struct Commitment {
     pub start_index: usize,
     pub commitment: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shuffle: Option<shuffle::Plan>,
+    pub shuffle: Option<shuffle::RecordedPlan>,
 }
 
 impl Commitment {
@@ -66,12 +66,12 @@ impl Commitment {
         }
     }
 
-    pub fn with_shuffle(mut self, plan: shuffle::Plan) -> Self {
+    pub fn with_shuffle(mut self, plan: shuffle::RecordedPlan) -> Self {
         let previous = self.commitment.as_bytes();
         self.commitment = hex::encode(sha256_fields(&[
             b"bluffking-baccarat-shoe-v1/with-shuffle",
             previous,
-            plan.commitment.as_bytes(),
+            plan.commitment().as_bytes(),
         ]));
         self.shuffle = Some(plan);
         self
@@ -92,7 +92,7 @@ impl Commitment {
             self.start_index,
         );
         if let Some(plan) = &self.shuffle {
-            if plan.draw_id != self.shoe_id {
+            if plan.draw_id() != self.shoe_id {
                 return Err("Baccarat shuffle belongs to a different shoe".into());
             }
             expected = expected.with_shuffle(plan.clone());

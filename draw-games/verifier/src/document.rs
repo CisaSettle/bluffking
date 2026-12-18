@@ -1,6 +1,6 @@
 //! Shared, network-free document and pre-draw receipt verification.
 use crate::room_evidence::{self, Game, Kinds, Terminal};
-use crate::{evidence::SignedEvidence, roulette, sicbo};
+use crate::{evidence::SignedEvidence, roulette, sicbo, yuxiaxie};
 use serde_json::{json, Value};
 
 /// The dealer-room game whose signed evidence a document carries.
@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 pub enum SignedRoom {
     Sicbo,
     Roulette,
+    Yuxiaxie,
 }
 
 /// Run a function generic over the game for `$room`.
@@ -16,6 +17,7 @@ macro_rules! per_room {
         match $room {
             SignedRoom::Sicbo => $function::<sicbo::Room>($($argument),*),
             SignedRoom::Roulette => $function::<roulette::Room>($($argument),*),
+            SignedRoom::Yuxiaxie => $function::<yuxiaxie::Room>($($argument),*),
         }
     };
 }
@@ -25,6 +27,7 @@ impl SignedRoom {
         match self {
             Self::Sicbo => &sicbo::Room::KINDS,
             Self::Roulette => &roulette::Room::KINDS,
+            Self::Yuxiaxie => &yuxiaxie::Room::KINDS,
         }
     }
 
@@ -32,6 +35,7 @@ impl SignedRoom {
         match self {
             Self::Sicbo => sicbo::verify_with_key(proof, pinned_key),
             Self::Roulette => roulette::verify_room_with_key(proof, pinned_key),
+            Self::Yuxiaxie => yuxiaxie::verify_with_key(proof, pinned_key),
         }
     }
 }
@@ -135,10 +139,14 @@ pub fn verify_document_with_key(
         None
     };
     let signed_wager = receipt.and_then(|receipt| {
-        [SignedRoom::Sicbo, SignedRoom::Roulette]
-            .into_iter()
-            .find(|room| receipt["kind"] == room.kinds().acceptance)
-            .map(|room| (room, receipt))
+        [
+            SignedRoom::Sicbo,
+            SignedRoom::Roulette,
+            SignedRoom::Yuxiaxie,
+        ]
+        .into_iter()
+        .find(|room| receipt["kind"] == room.kinds().acceptance)
+        .map(|room| (room, receipt))
     });
     let receipt_match = match (signed_wager, receipt) {
         (Some((room, receipt)), _) => per_room!(room, match_signed_wager(proof, receipt))?,
@@ -220,7 +228,11 @@ fn is_wager_recovery(document: &Value, kinds: &Kinds) -> bool {
 pub fn signed_room(document: &Value) -> Option<SignedRoom> {
     let proof = document.get("proof").unwrap_or(document);
     let kind = proof["kind"].as_str();
-    let rooms = [SignedRoom::Sicbo, SignedRoom::Roulette];
+    let rooms = [
+        SignedRoom::Sicbo,
+        SignedRoom::Roulette,
+        SignedRoom::Yuxiaxie,
+    ];
     rooms
         .into_iter()
         .find(|room| {
@@ -236,6 +248,8 @@ pub fn signed_room(document: &Value) -> Option<SignedRoom> {
             (document.get("roster").is_some() && document.get("proof").is_some()).then_some(
                 if kind == Some(roulette::ROOM_GAME) {
                     SignedRoom::Roulette
+                } else if kind == Some(yuxiaxie::ROOM_GAME) {
+                    SignedRoom::Yuxiaxie
                 } else {
                     SignedRoom::Sicbo
                 },
@@ -419,7 +433,7 @@ fn match_observed(proof: &Value, result: &Value, observed: Option<&Value>) -> Re
             "delta",
             "jackpot_bonus",
         ],
-        "yuxiaxie-room" | crate::yuxiaxie::BEACON_GAME => {
+        "yuxiaxie-room" | yuxiaxie::ROOM_GAME | crate::yuxiaxie::BEACON_GAME => {
             &["dice", "faces", "bets", "stake", "won", "delta"]
         }
         crate::baccarat::GAME => &["result", "wager"],
@@ -459,7 +473,11 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
     }
     let kind = proof["kind"].as_str().ok_or("Missing proof kind")?;
     let terms = &receipt["terms"];
-    for room in [SignedRoom::Sicbo, SignedRoom::Roulette] {
+    for room in [
+        SignedRoom::Sicbo,
+        SignedRoom::Roulette,
+        SignedRoom::Yuxiaxie,
+    ] {
         if kind == room.kinds().void {
             return per_room!(room, match_void(proof, receipt));
         }
@@ -471,15 +489,37 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
         if receipt["commitment"] != proof["plan"] || terms["period"] != proof["plan"]["period"] {
             return Err("Draw differs from the plan saved with the purchase receipt".into());
         }
-        // The receipt must have been saved before the preselected round existed.
-        let round = proof["plan"]["beacon_round"]
-            .as_u64()
-            .ok_or("Missing beacon round")?;
         let observed = receipt["observed_at_ms"]
             .as_i64()
             .ok_or("Missing receipt time")?;
-        if observed >= crate::beacon::round_time_ms(round) {
-            return Err("Receipt was saved after the beacon round was published".into());
+        let plan = &proof["plan"];
+        let deadline = if plan["protocol"] == crate::lottery::PROTOCOL {
+            let seed = crate::lottery::player_seed(
+                terms["request_id"]
+                    .as_str()
+                    .ok_or("Missing purchase UUID")?,
+            )?;
+            if !terms["seed_commitments"].as_array().is_some_and(|hashes| {
+                (1..=2).contains(&hashes.len()) && hashes.contains(&plan["seed_commitment"])
+            }) || !proof["player_seeds"]
+                .as_array()
+                .is_some_and(|seeds| seeds.contains(&json!(seed)))
+                || proof
+                    .get("ticket")
+                    .is_some_and(|ticket| ticket["player_seed"] != seed)
+            {
+                return Err("Lottery draw does not include the saved server commitment and player contribution".into());
+            }
+            plan["draw_at_ms"].as_i64().ok_or("Missing draw deadline")?
+        } else {
+            crate::beacon::round_time_ms(
+                plan["beacon_round"]
+                    .as_u64()
+                    .ok_or("Missing archived beacon round")?,
+            )
+        };
+        if observed <= 0 || observed >= deadline {
+            return Err("Receipt was not saved before the draw".into());
         }
         if let Some(ticket) = proof.get("ticket") {
             let selections = terms["tickets"]
@@ -585,9 +625,21 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
         let observed = receipt["observed_at_ms"]
             .as_i64()
             .ok_or("Missing receipt time")?;
-        let pulse = plan["beacon_at_ms"].as_i64().ok_or("Missing beacon time")?;
-        if observed <= 0 || observed >= pulse {
-            return Err("Baccarat shoe receipt was saved after the beacon pulse".into());
+        let deadline = plan["seed_deadline_ms"]
+            .as_i64()
+            .or_else(|| plan["beacon_at_ms"].as_i64())
+            .ok_or("Missing shuffle deadline")?;
+        if observed <= 0 || observed >= deadline {
+            return Err("Baccarat shoe receipt was saved outside the seed window".into());
+        }
+        if let Some(seed) = receipt.get("client_seed").filter(|v| !v.is_null()) {
+            if !seed.is_string()
+                || !proof["player_seeds"]
+                    .as_array()
+                    .is_some_and(|seeds| seeds.contains(seed))
+            {
+                return Err("Baccarat shoe omits the player seed saved with the receipt".into());
+            }
         }
         Ok("commitment_only")
     } else if kind == crate::tournament_deal::GAME {
@@ -684,14 +736,14 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
         }
         if !matches!(
             kind,
-            "sicbo-room" | "yuxiaxie-room" | crate::roulette::ROOM_GAME
+            "sicbo-room" | "yuxiaxie-room" | yuxiaxie::ROOM_GAME | crate::roulette::ROOM_GAME
         ) && receipt["client_seed"] != reveal.client_seed
         {
             return Err("Client seed differs from saved challenge".into());
         }
         if matches!(
             kind,
-            "sicbo-room" | "yuxiaxie-room" | crate::roulette::ROOM_GAME
+            "sicbo-room" | "yuxiaxie-room" | yuxiaxie::ROOM_GAME | crate::roulette::ROOM_GAME
         ) {
             // A public proof has no wager to compare, including when one was refused.
             if proof.get("stake").is_none()
@@ -734,6 +786,8 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
             roulette::check_unsigned_receipt_time(&reveal, observed)?;
         } else if kind == roulette::ROOM_GAME && proof.get("stake").is_some() {
             match_signed_terms::<roulette::Room>(proof, receipt)?;
+        } else if kind == yuxiaxie::ROOM_GAME && proof.get("stake").is_some() {
+            match_signed_terms::<yuxiaxie::Room>(proof, receipt)?;
         }
         if crate::solo::supports(kind) {
             crate::solo::match_terms(proof, terms)?;
@@ -763,7 +817,9 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
             &["cost", "count"]
         } else if kind == crate::roulette::ROOM_GAME && proof.get("stake").is_some() {
             &["wagers", "stake"]
-        } else if kind == "yuxiaxie-room" && proof.get("stake").is_some() {
+        } else if matches!(kind, "yuxiaxie-room" | yuxiaxie::ROOM_GAME)
+            && proof.get("stake").is_some()
+        {
             &["bets", "stake"]
         } else if proof.get("stake").is_some() {
             &["side", "stake"]
@@ -865,19 +921,26 @@ mod tests {
 
     #[test]
     fn lottery_receipt_distinguishes_a_plan_terms_and_ticket_id() {
-        let plan = json!({"period": 1, "beacon_round": 1});
+        let request = "00000000-0000-4000-8000-000000000001";
+        let seed = crate::lottery::player_seed(request).unwrap();
+        let plan = json!({"period": 1, "game":"fucai3d", "protocol":crate::lottery::PROTOCOL,
+            "draw_at_ms":3000, "seed_commitment":"ab".repeat(32)});
         let entry = json!({"numbers": [1, 2, 3]});
         let other_entry = json!({"numbers": [3, 4, 5]});
-        let mut proof = json!({"kind": "lottery", "plan": plan});
+        let mut proof = json!({"kind": "lottery", "plan": plan, "player_seeds":[seed]});
         let mut receipt = json!({
             "protocol": "bluffking-receipt-v1",
             "commitment": plan,
             "observed_at_ms": 1,
-            "terms": {"kind": "lottery", "period": 1, "tickets": [entry, other_entry], "multiplier": 1}
+            "terms": {"kind": "lottery", "period": 1, "tickets": [entry, other_entry], "multiplier": 1, "request_id":request, "seed_commitments":[plan["seed_commitment"]]}
         });
         assert_eq!(match_receipt(&proof, &receipt).unwrap(), "commitment_only");
 
-        proof["ticket"] = json!({"id": "ticket-a", "entry": entry, "multiplier": 1});
+        proof["player_seeds"] = json!([]);
+        assert!(match_receipt(&proof, &receipt).is_err());
+        proof["player_seeds"] = json!([seed]);
+        proof["ticket"] =
+            json!({"id": "ticket-a", "entry": entry, "multiplier": 1,"player_seed":seed});
         assert_eq!(match_receipt(&proof, &receipt).unwrap(), "terms_only");
         receipt["ticket_ids"] = json!(["ticket-b", "ticket-a"]);
         assert!(match_receipt(&proof, &receipt).is_err());
@@ -894,7 +957,7 @@ mod tests {
             "period": 1,
             "beacon_round": 1,
             "game": "ssq",
-            "protocol": crate::lottery::PROTOCOL,
+            "protocol": crate::lottery::ARCHIVE_PROTOCOL,
         });
         let entry = json!({"red": [1, 2, 3, 4, 5, 6], "blue": [7]});
         let mut proof = json!({

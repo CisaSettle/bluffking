@@ -24,21 +24,24 @@ fn run() -> Result<Value, String> {
     if args.len() == 4 && args[0] == "--derive-lottery" {
         let game = draw_games::lottery::Game::parse(&args[1]).ok_or("Unknown lottery game")?;
         let period: i64 = args[2].parse().map_err(|_| "Invalid period number")?;
-        let pulse = read(&args[3])?;
-        let beacon = draw_games::beacon::Beacon {
-            round: pulse["round"].as_u64().ok_or("Missing beacon round")?,
-            signature: pulse["signature"]
-                .as_str()
-                .ok_or("Missing beacon signature")?
-                .into(),
-        };
+        let inputs = read(&args[3])?;
+        let server_seed = inputs["server_seed"]
+            .as_str()
+            .ok_or("Missing server seed")?;
+        let player_seeds = serde_json::from_value(inputs["player_seeds"].clone())
+            .map_err(|_| "Missing player seeds")?;
         let proof = draw_games::lottery::DrawProof::new(
-            draw_games::lottery::Plan::new(game, period)?,
-            beacon,
+            draw_games::lottery::Plan::new(
+                game,
+                period,
+                &draw_games::proof::seed_bytes(server_seed)?,
+            )?,
+            server_seed.into(),
+            player_seeds,
         )?;
         return serde_json::to_value(proof).map_err(|e| e.to_string());
     }
-    let usage = "Usage: draw-verify proof.json [--receipt pre-draw-receipt.json] [--evidence-key TRUSTED_KEY_HEX]\n       draw-verify --derive-lottery GAME PERIOD beacon.json\n       draw-verify --verify-lottery-purchase receipt.json TRUSTED_KEY_HEX";
+    let usage = "Usage: draw-verify proof.json [--receipt pre-draw-receipt.json] [--evidence-key TRUSTED_KEY_HEX]\n       draw-verify --derive-lottery GAME PERIOD inputs.json\n       draw-verify --verify-lottery-purchase receipt.json TRUSTED_KEY_HEX";
     let (path, options) = args.split_first().ok_or(usage)?;
     if options.len() % 2 != 0 {
         return Err(usage.into());

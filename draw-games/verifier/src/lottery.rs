@@ -2,7 +2,7 @@
 //! the closed-form prize of a 复式 ticket. Unit prices and payout tables are
 //! the client's current constants (`client-game/src/views/games/*/`). These
 //! are fixed practice gold-bean prizes, not real-money lottery pool prizes.
-use crate::proof::{sha256_fields, Entropy};
+use crate::proof::{seed_bytes, sha256_fields, Entropy};
 use chrono::{FixedOffset, TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -892,8 +892,7 @@ pub fn choose(n: usize, k: usize) -> i64 {
 /// after it (the countdown every buyer sees).
 pub const COUNTDOWN_MS: i64 = 3_000;
 /// 封盘: sales close this long before the draw; a later purchase opens the
-/// next period. Every beacon round is scheduled at or after the draw, so it
-/// is published at least this long after the last ticket can be accepted.
+/// next period. No external publication is needed to draw.
 pub const CLOSE_MS: i64 = 1_000;
 /// Period labels and report days use Singapore time.
 pub const SGT_OFFSET_SECS: i32 = 8 * 60 * 60;
@@ -988,7 +987,7 @@ impl Game {
     pub fn valid_all_in_groups(self, groups: i64, copies: i64) -> bool {
         groups == copies.min(MAX_ALL_IN_GROUPS as i64) || (self == Game::Miaomiao && groups == 1)
     }
-    /// The number games (every game but scratch) are drawn from the beacon.
+    /// The number games (every game but scratch) draw on a shared schedule.
     pub fn drawn(self) -> bool {
         self != Game::Scratch
     }
@@ -1040,68 +1039,126 @@ pub fn sgt() -> FixedOffset {
     FixedOffset::east_opt(SGT_OFFSET_SECS).expect("Singapore UTC offset is valid")
 }
 
-/// v5 uses the draw time as the period ID for purchase-opened periods.
-pub const PROTOCOL: &str = "bluffking-lottery-drand-v5-instant";
+/// A random server seed is committed in the hall before a purchase opens
+/// the period. Its game-specific commitment is public, the seed is not.
+pub const PROTOCOL: &str = "bluffking-lottery-local-v6-instant";
+pub const ARCHIVE_PROTOCOL: &str = "bluffking-lottery-drand-v5-instant";
 
-/// A protocol whose accepted plans this verifier can replay.
 pub fn known_protocol(protocol: &str) -> bool {
-    protocol == PROTOCOL
+    matches!(protocol, PROTOCOL | ARCHIVE_PROTOCOL)
 }
 
-/// All choice points are derived from the game and period id. The commitment
-/// binds the protocol version, sales deadline and exact future pulse.
+pub fn seed_commitment(game: Game, seed: &[u8; 32]) -> String {
+    hex::encode(sha256_fields(&[
+        b"bluffking-lottery-server-v1",
+        game.as_str().as_bytes(),
+        seed,
+    ]))
+}
+
+/// A purchase request carries a random UUID generated on the buyer's device.
+/// Only its domain-separated hash is published, once per distinct UUID.
+pub fn player_seed(request_id: &str) -> Result<String, String> {
+    if !receipt_uuid(request_id) {
+        return Err("invalid lottery client UUID".into());
+    }
+    Ok(hex::encode(sha256_fields(&[
+        b"bluffking-lottery-player-v1",
+        request_id.to_ascii_lowercase().as_bytes(),
+    ])))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Source {
+    Local {
+        seed_commitment: String,
+    },
+    /// Already issued, immutable public receipts. Replay never requests a pulse.
+    Archived {
+        chain_hash: String,
+        beacon_round: u64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Plan {
     pub protocol: String,
     pub game: String,
     pub period: i64,
     pub draw_at_ms: i64,
     pub closes_at_ms: i64,
-    pub chain_hash: String,
-    pub beacon_round: u64,
+    #[serde(flatten)]
+    pub source: Source,
     pub commitment: String,
 }
 
 impl Plan {
-    pub fn new(game: Game, period: i64) -> Result<Self, String> {
-        Self::derive(PROTOCOL, game, period)
+    pub fn new(game: Game, period: i64, seed: &[u8; 32]) -> Result<Self, String> {
+        Self::derive(
+            game,
+            period,
+            Source::Local {
+                seed_commitment: seed_commitment(game, seed),
+            },
+        )
     }
 
-    fn derive(protocol: &str, game: Game, period: i64) -> Result<Self, String> {
+    fn derive(game: Game, period: i64, source: Source) -> Result<Self, String> {
         if !game.drawn() {
             return Err("not a drawn lottery".into());
         }
-        if !known_protocol(protocol) {
-            return Err("unsupported lottery protocol".into());
-        }
         let draw_at_ms = period;
         let closes_at_ms = draw_at_ms.checked_sub(CLOSE_MS).ok_or("period overflow")?;
-        let beacon_round = crate::beacon::round_at_or_after(draw_at_ms)?;
-        let commitment = hex::encode(sha256_fields(&[
-            protocol.as_bytes(),
-            game.as_str().as_bytes(),
-            &period.to_be_bytes(),
-            &draw_at_ms.to_be_bytes(),
-            &closes_at_ms.to_be_bytes(),
-            crate::beacon::CHAIN_HASH.as_bytes(),
-            &beacon_round.to_be_bytes(),
-        ]));
+        let (protocol, commitment) = match &source {
+            Source::Local { seed_commitment } => (
+                PROTOCOL,
+                sha256_fields(&[
+                    PROTOCOL.as_bytes(),
+                    game.as_str().as_bytes(),
+                    &period.to_be_bytes(),
+                    &draw_at_ms.to_be_bytes(),
+                    &closes_at_ms.to_be_bytes(),
+                    &seed_bytes(seed_commitment)?,
+                ]),
+            ),
+            Source::Archived {
+                chain_hash,
+                beacon_round,
+            } => {
+                if chain_hash != crate::beacon::CHAIN_HASH
+                    || *beacon_round != crate::beacon::round_at_or_after(draw_at_ms)?
+                {
+                    return Err("invalid archived lottery schedule".into());
+                }
+                (
+                    ARCHIVE_PROTOCOL,
+                    sha256_fields(&[
+                        ARCHIVE_PROTOCOL.as_bytes(),
+                        game.as_str().as_bytes(),
+                        &period.to_be_bytes(),
+                        &draw_at_ms.to_be_bytes(),
+                        &closes_at_ms.to_be_bytes(),
+                        chain_hash.as_bytes(),
+                        &beacon_round.to_be_bytes(),
+                    ]),
+                )
+            }
+        };
         Ok(Self {
             protocol: protocol.into(),
             game: game.as_str().into(),
             period,
             draw_at_ms,
             closes_at_ms,
-            chain_hash: crate::beacon::CHAIN_HASH.into(),
-            beacon_round,
-            commitment,
+            source,
+            commitment: hex::encode(commitment),
         })
     }
 
     pub fn validate(&self) -> Result<Game, String> {
         let game = Game::parse(&self.game).ok_or("unknown lottery game")?;
-        if *self != Self::derive(&self.protocol, game, self.period)? {
+        if *self != Self::derive(game, self.period, self.source.clone())? {
             return Err("plan does not match the fixed public schedule and protocol".into());
         }
         Ok(game)
@@ -1113,11 +1170,6 @@ impl Plan {
         self.draw_at_ms
             .checked_sub(COUNTDOWN_MS)
             .ok_or_else(|| "sales window overflow".into())
-    }
-
-    /// When the preselected beacon round is published (at or after the draw).
-    pub fn beacon_at_ms(&self) -> i64 {
-        crate::beacon::round_time_ms(self.beacon_round)
     }
 
     pub fn label(&self) -> Result<String, String> {
@@ -1144,6 +1196,10 @@ pub struct PurchaseReceipt {
     pub kind: String,
     pub purchase_id: String,
     pub accepted_at_ms: i64,
+    /// Signed contribution of this purchase. Archived external-source draws
+    /// had no player input and their immutable receipt omits this field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub player_seed: Option<String>,
     pub plan: Plan,
     pub charged: i64,
     pub tickets: Vec<PurchasedTicket>,
@@ -1156,6 +1212,13 @@ impl PurchaseReceipt {
     ) -> Result<Self, String> {
         let receipt: Self = evidence.verify(trusted_key)?;
         let game = receipt.plan.validate()?;
+        match (&receipt.plan.source, receipt.player_seed.as_deref()) {
+            (Source::Local { .. }, Some(seed)) => {
+                seed_bytes(seed)?;
+            }
+            (Source::Archived { .. }, None) => {}
+            _ => return Err("purchase contribution does not match the draw protocol".into()),
+        }
         if receipt.kind != PURCHASE_RECEIPT_KIND
             || !receipt_uuid(&receipt.purchase_id)
             || receipt.accepted_at_ms < receipt.plan.sales_opens_at_ms()?
@@ -1204,11 +1267,12 @@ fn receipt_uuid(value: &str) -> bool {
 #[test]
 fn signed_purchase_receipt_checks_time_tickets_and_key() {
     let signer = crate::evidence::EvidenceSigner::new(&[82; 32]);
-    let plan = Plan::new(Game::Toto, 1_781_234_567_000).unwrap();
+    let plan = Plan::new(Game::Toto, 1_781_234_567_000, &[7; 32]).unwrap();
     let mut receipt = PurchaseReceipt {
         kind: PURCHASE_RECEIPT_KIND.into(),
         purchase_id: "b1a08a38-2cf7-4b6b-9781-f2de12586b45".into(),
         accepted_at_ms: plan.closes_at_ms - 1,
+        player_seed: Some("1a".repeat(32)),
         plan,
         charged: 1,
         tickets: vec![PurchasedTicket {
@@ -1280,33 +1344,88 @@ pub fn draw(game: Game, entropy: &mut Entropy) -> (Vec<i16>, Option<i16>, Vec<i1
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Disclosure {
+    Local {
+        server_seed: String,
+        player_seeds: Vec<String>,
+    },
+    Archived {
+        beacon: crate::beacon::Beacon,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DrawProof {
     pub kind: String,
     pub plan: Plan,
-    pub beacon: crate::beacon::Beacon,
+    #[serde(flatten)]
+    pub disclosure: Disclosure,
     pub numbers: Vec<i16>,
     pub bonus: Option<i16>,
     pub bonus_numbers: Vec<i16>,
 }
 
 impl DrawProof {
-    pub fn new(plan: Plan, beacon: crate::beacon::Beacon) -> Result<Self, String> {
+    pub fn new(plan: Plan, server_seed: String, player_seeds: Vec<String>) -> Result<Self, String> {
+        Self::derive(
+            plan,
+            Disclosure::Local {
+                server_seed,
+                player_seeds,
+            },
+        )
+    }
+
+    fn derive(plan: Plan, disclosure: Disclosure) -> Result<Self, String> {
         let game = plan.validate()?;
-        if beacon.round != plan.beacon_round {
-            return Err("beacon is not the preselected round".into());
-        }
-        let randomness = crate::beacon::verify(&beacon)?;
-        let seed = sha256_fields(&[
-            b"bluffking-lottery-entropy-v1",
-            plan.commitment.as_bytes(),
-            &randomness,
-        ]);
+        let seed = match (&plan.source, &disclosure) {
+            (
+                Source::Local {
+                    seed_commitment: expected,
+                },
+                Disclosure::Local {
+                    server_seed,
+                    player_seeds,
+                },
+            ) => {
+                let secret = seed_bytes(server_seed)?;
+                if seed_commitment(game, &secret) != *expected {
+                    return Err("server seed differs from the announced commitment".into());
+                }
+                if !player_seeds.windows(2).all(|pair| pair[0] < pair[1]) {
+                    return Err("lottery player seeds must be sorted and distinct".into());
+                }
+                let players = player_seeds
+                    .iter()
+                    .map(|s| seed_bytes(s))
+                    .collect::<Result<Vec<_>, _>>()?;
+                // Period timestamps are picked on admission. Excluding them, stake
+                // amounts and ticket selections leaves no timing knob for the draw.
+                let mut fields: Vec<&[u8]> = vec![
+                    b"bluffking-lottery-entropy-v2",
+                    game.as_str().as_bytes(),
+                    &secret,
+                ];
+                fields.extend(players.iter().map(|s| s.as_slice()));
+                sha256_fields(&fields)
+            }
+            (Source::Archived { beacon_round, .. }, Disclosure::Archived { beacon })
+                if beacon.round == *beacon_round =>
+            {
+                sha256_fields(&[
+                    b"bluffking-lottery-entropy-v1",
+                    plan.commitment.as_bytes(),
+                    &crate::beacon::verify(beacon)?,
+                ])
+            }
+            _ => return Err("lottery disclosure differs from the announced source".into()),
+        };
         let (numbers, bonus, bonus_numbers) = draw(game, &mut Entropy::new(seed));
         Ok(Self {
             kind: "lottery".into(),
             plan,
-            beacon,
+            disclosure,
             numbers,
             bonus,
             bonus_numbers,
@@ -1327,12 +1446,12 @@ pub fn verify(value: &Value) -> Result<Value, String> {
     if proof.kind != "lottery" {
         return Err("not a lottery proof".into());
     }
-    let expected = DrawProof::new(proof.plan.clone(), proof.beacon.clone())?;
+    let expected = DrawProof::derive(proof.plan.clone(), proof.disclosure.clone())?;
     if proof.numbers != expected.numbers
         || proof.bonus != expected.bonus
         || proof.bonus_numbers != expected.bonus_numbers
     {
-        return Err("winning numbers do not match the selected beacon".into());
+        return Err("winning numbers do not match the disclosed inputs".into());
     }
     let game = proof.plan.validate()?;
     let mut receipt_result = Value::Null;
@@ -1341,6 +1460,17 @@ pub fn verify(value: &Value) -> Result<Value, String> {
             .map_err(|_| "ticket has no accepted plan")?;
         if plan != proof.plan || ticket["period"].as_i64() != Some(plan.period) {
             return Err("ticket was accepted for a different plan or period".into());
+        }
+        if let Disclosure::Local { player_seeds, .. } = &proof.disclosure {
+            let seed = ticket["player_seed"]
+                .as_str()
+                .ok_or("missing ticket contribution")?;
+            if player_seeds
+                .binary_search_by(|s| s.as_str().cmp(seed))
+                .is_err()
+            {
+                return Err("ticket contribution missing from the draw".into());
+            }
         }
         let bought_at_ms = ticket["bought_at_ms"]
             .as_i64()
@@ -1407,7 +1537,7 @@ pub fn verify(value: &Value) -> Result<Value, String> {
         json!({ "kind": "lottery", "valid": true, "game": game.as_str(), "period": proof.plan.period,
         "commitment": proof.plan.commitment, "numbers": proof.numbers, "bonus": proof.bonus,
         "bonus_numbers": proof.bonus_numbers, "ticket": receipt_result,
-        "publication": "compare with the plan saved with the purchase receipt, before its beacon round; this file alone does not prove publication time" }),
+        "publication": "compare with the plan saved with the purchase receipt, before the draw; this file alone does not prove publication time" }),
     )
 }
 

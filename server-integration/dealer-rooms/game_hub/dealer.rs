@@ -94,7 +94,7 @@ pub trait DealerRoom: Send + Sync + Sized + 'static {
     const CLOSE_ALL_BETS_AFTER_DEADLINE: bool = true;
     /// Games with a fixed draw schedule wait out their full betting window.
     const CLOSE_WHEN_ALL_BET: bool = true;
-    /// A betting deadline bound to a future public pulse cannot shift on handoff.
+    /// A deadline bound to a published commitment cannot shift on handoff.
     const FIXED_BET_DEADLINE: bool = false;
     /// Keep the round's evidence and its outcome in one durable boundary.
     const DURABLE_ROUND: bool = false;
@@ -167,6 +167,21 @@ pub trait DealerRoom: Send + Sync + Sized + 'static {
     /// wager must name it.
     fn commitment(_state: &DealerState<Self>) -> Option<&str> {
         None
+    }
+    /// Pre-bet shoe preparation is idle until a seated browser can contribute.
+    fn awaiting_shuffle_seed(_state: &DealerState<Self>) -> bool {
+        false
+    }
+    /// Accept the first contribution per seated user for this commitment.
+    /// An identical retry returns false and needs no checkpoint.
+    fn shuffle_seed(
+        _state: &mut DealerState<Self>,
+        _uid: Uuid,
+        _commitment: &str,
+        _seed: String,
+        _now: i64,
+    ) -> Result<bool, &'static str> {
+        Err("invalid_action")
     }
     /// A newly announced draw must survive the actor and its current process.
     const DURABLE_DRAW_PREPARATION: bool = false;
@@ -633,6 +648,11 @@ pub enum DealerMsg<B> {
     Ping,
     /// A full state frame again (the page returned from the background).
     Sync,
+    ShuffleSeed {
+        id: u64,
+        #[serde(flatten)]
+        body: crate::protocol::ShuffleSeed,
+    },
     /// This round's whole wager; answered by `wager_ack`.
     Place {
         id: u64,
@@ -1211,6 +1231,9 @@ impl<R: DealerRoom> DealerTable<R> {
     async fn settle(&mut self, now: i64) -> bool {
         let due = self.state().result.is_none() && now >= self.state().deadline_ms;
         if due {
+            if R::awaiting_shuffle_seed(self.state()) && !self.watched_by_seat() {
+                return false;
+            }
             let revision = self.state().revision;
             if !R::ready_to_settle(
                 &self.pool,
@@ -1625,6 +1648,26 @@ impl<R: DealerRoom> DealerTable<R> {
         match msg {
             DealerMsg::Ping => self.ack(uid, conn, json!({"t":"pong"})),
             DealerMsg::Sync => self.frame_to(uid, conn),
+            DealerMsg::ShuffleSeed { id, body } => {
+                let result = match R::shuffle_seed(
+                    &mut self.saved.round,
+                    uid,
+                    &body.commitment,
+                    body.client_seed,
+                    now_ms(),
+                ) {
+                    Ok(true) => {
+                        if self.save_checkpoint().await {
+                            Ok(())
+                        } else {
+                            Err("storage_unavailable")
+                        }
+                    }
+                    Ok(false) => Ok(()),
+                    Err(error) => Err(error),
+                };
+                self.reply(uid, conn, id, result);
+            }
             DealerMsg::Place { id, body } => self.place(uid, conn, id, body).await,
             DealerMsg::BuyIn {
                 id,

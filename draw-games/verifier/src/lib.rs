@@ -33,7 +33,14 @@ pub fn verify(proof: &serde_json::Value) -> Result<serde_json::Value, String> {
         Some(
             "sicbo" | "sicbo-room" | sicbo::VOID_KIND | sicbo::ACCEPTANCE_KIND | sicbo::ROSTER_KIND,
         ) => sicbo::verify(proof),
-        Some("yuxiaxie-room" | yuxiaxie::BEACON_GAME) => yuxiaxie::verify(proof),
+        Some(
+            "yuxiaxie-room"
+            | yuxiaxie::BEACON_GAME
+            | yuxiaxie::ROOM_GAME
+            | yuxiaxie::VOID_KIND
+            | yuxiaxie::ACCEPTANCE_KIND
+            | yuxiaxie::ROSTER_KIND,
+        ) => yuxiaxie::verify(proof),
         Some(
             roulette::ROOM_GAME
             | roulette::VOID_KIND
