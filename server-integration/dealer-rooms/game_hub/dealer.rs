@@ -536,6 +536,8 @@ fn member_rows<R: DealerRoom>(
 /// A settled dealer round riding its checkpoint
 /// ([`crate::game_checkpoint::Settlement::Dealer`]).
 pub trait DealerSettlement: Send + Sync {
+    /// A paid result, distinct from an acceptance or void in the same queue.
+    fn settled_round_id(&self) -> Option<Uuid>;
     /// Accounts the settlement transaction locks.
     fn participants(&self) -> Vec<Uuid>;
     /// A 金豆 round's wallet effects, projected like a card hand's.
@@ -556,6 +558,9 @@ struct Settled<R: DealerRoom> {
 }
 
 impl<R: DealerRoom> DealerSettlement for Settled<R> {
+    fn settled_round_id(&self) -> Option<Uuid> {
+        Some(self.round.round_id)
+    }
     fn participants(&self) -> Vec<Uuid> {
         self.round.bettors.iter().map(|(u, _, _)| *u).collect()
     }
@@ -1181,8 +1186,8 @@ impl<R: DealerRoom> DealerTable<R> {
                 self.cp.pending = Some(evidence);
                 Ok(true)
             }
-            Err(error) => {
-                tracing::error!(game = R::GAME, code = %self.saved.code, %error, "dealer_void_evidence_failed");
+            Err(_) => {
+                tracing::error!(game = R::GAME, round_id = %self.state().round_id, reason, "dealer_void_evidence_failed");
                 Err(())
             }
         }
@@ -1257,7 +1262,7 @@ impl<R: DealerRoom> DealerTable<R> {
             if due {
                 // Never retry a round that cannot settle: void it. Its wagers
                 // were reservations, released once this checkpoint commits.
-                tracing::error!(game = R::GAME, code = %self.saved.code, "dealer_round_voided");
+                tracing::error!(game = R::GAME, round_id = %self.state().round_id, reason = "invalid_draw", "dealer_round_voided");
                 if self.stage_void("invalid_draw", now).is_err() {
                     return false;
                 }
@@ -2112,7 +2117,6 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
                     &users,
                     &reason,
                     scanned_session.is_some_and(|scan| scan.new_case),
-                    crate::anti_collusion::notices::room_scope(R::GAME, &self.saved.code),
                 );
                 if let Some((zh, en)) = message {
                     let payload = self.reminders.notice(zh, en);
@@ -2131,7 +2135,9 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
         if self.watched_by_seat() || !self.spectators.is_empty() {
             self.reveal_bots(now);
         }
-        if self.resync_at.is_some_and(|at| at <= now) {
+        // A refused save fences the room with the unsaved round still in
+        // memory; restore voids that round, so its result is never sent.
+        if !self.cp.fenced && self.resync_at.is_some_and(|at| at <= now) {
             self.broadcast();
         }
     }
@@ -2208,6 +2214,192 @@ mod tests {
         room::{SicboRoom, Wager},
         Side,
     };
+
+    fn round_views<R: DealerRoom>(state: &DealerState<R>, user: Uuid, now: i64) -> (Value, Value) {
+        let mut view = DealerView::new::<R>("test", state, &[(user, "Player")], now, 1);
+        view.seat::<R>(state, user, (100, 100));
+        let seat = json!(view.frame::<R>(state));
+        view.spectator::<R>(state, 1);
+        let spectator = json!(view.frame::<R>(state));
+        assert_eq!(spectator["spectator"], true);
+        for field in ["balance", "available", "bet", "delta"] {
+            assert!(spectator[field].is_null(), "{field}");
+        }
+        (seat, spectator)
+    }
+
+    fn bet_at_close<R: DealerRoom>(user: Uuid, bet: R::Wager, close: i64) -> DealerState<R> {
+        let opts = serde_json::from_value(json!({"beans":true})).unwrap();
+        let mut state = R::new_state(1_000, 0, &opts);
+        let request = DealerBet {
+            round_id: state.round_id,
+            bet_revision: 0,
+            commitment: R::commitment(&state).map(str::to_owned),
+            client_seed: Some("ab".repeat(32)),
+            bet: Some(bet.clone()),
+        };
+        let admitted = admit_bet::<R>(&state, user, request, close - 1)
+            .unwrap()
+            .unwrap();
+        apply_bet::<R>(&mut state, user, admitted);
+        for now in [close - 1, close] {
+            let (seat, spectator) = round_views::<R>(&state, user, now);
+            assert_eq!(seat["bet"], json!(bet));
+            assert_eq!(seat["available"], 100 - R::stake(&bet));
+            for view in [seat, spectator] {
+                assert_eq!(view["phase"], "betting");
+                assert_eq!(view["bet_close_ms"], close);
+                assert!(view["result"].is_null());
+                assert_eq!(view["history"], json!([]));
+            }
+        }
+        let cancel = DealerBet {
+            round_id: state.round_id,
+            bet_revision: 1,
+            commitment: R::commitment(&state).map(str::to_owned),
+            client_seed: None,
+            bet: None,
+        };
+        assert!(matches!(
+            admit_bet::<R>(&state, user, cancel, close),
+            Err("bet_closed")
+        ));
+        state
+    }
+
+    #[test]
+    fn settlement_audit_only_counts_the_finished_round() {
+        let user = Uuid::from_u128(7);
+        let mut state = bet_at_close::<SicboRoom>(
+            user,
+            Wager {
+                side: Side::Big,
+                stake: 5,
+            },
+            9_000,
+        );
+        let void =
+            crate::game_hub::dealer_evidence::void_evidence::<SicboRoom>(&state, "room_closed");
+        let Some(crate::game_checkpoint::Settlement::Dealer(journal)) = void else {
+            panic!("expected a void receipt");
+        };
+        assert_eq!(journal.settled_round_id(), None);
+        let round = crate::sicbo::room::settle_fixture(&mut state, user);
+        let id = round.round_id;
+        let paid = Settled::<SicboRoom> { round, hand: None };
+        assert_eq!(paid.settled_round_id(), Some(id));
+    }
+
+    #[test]
+    fn game_rule_sicbo_bet_lock_and_round_views() {
+        let user = Uuid::new_v4();
+        let bet = Wager {
+            side: Side::Big,
+            stake: 5,
+        };
+        let mut state = bet_at_close::<SicboRoom>(user, bet, 9_000);
+        assert_eq!(state.deadline_ms, 10_000);
+        let round = crate::sicbo::room::settle_fixture(&mut state, user);
+        let (seat, spectator) = round_views::<SicboRoom>(&state, user, state.deadline_ms - 1);
+        let dice = json!(round.result.dice);
+        for view in [&seat, &spectator] {
+            assert_eq!(view["phase"], "result");
+            assert!(view["bet_close_ms"].is_null());
+            assert_eq!(view["history"][0]["dice"], dice);
+            assert_eq!(view["result"]["dice"], dice);
+        }
+        assert_eq!(seat["result"]["fairness"]["stake"], 5);
+        assert!(spectator["result"]["fairness"]["stake"].is_null());
+        let next = state.deadline_ms;
+        SicboRoom::reopen(&mut state, next);
+        let (seat, spectator) = round_views::<SicboRoom>(&state, user, next);
+        for view in [seat, spectator] {
+            assert_eq!(view["phase"], "betting");
+            assert!(view["result"].is_null());
+            assert_eq!(view["history"][0]["dice"], dice);
+        }
+    }
+
+    #[test]
+    fn game_rule_sicbo_player_and_public_replay_match_the_round_receipt() {
+        let user = Uuid::new_v4();
+        let mut state = SicboRoom::new_state(
+            1_000,
+            0,
+            &serde_json::from_value(json!({"beans":true})).unwrap(),
+        );
+        let bet = Wager {
+            side: Side::Big,
+            stake: 5,
+        };
+        state.bets.insert(user, bet);
+        state.player_seeds.insert(user, "ab".repeat(32));
+        let round = crate::sicbo::room::settle_fixture(&mut state, user);
+        let (seat, spectator) = round_views::<SicboRoom>(&state, user, state.deadline_ms - 1);
+        let receipt = SicboRoom::round_receipt(&round);
+        let player = draw_games::verify(&seat["result"]["fairness"]).unwrap();
+        let public = draw_games::verify(&spectator["result"]["fairness"]).unwrap();
+        let history = draw_games::verify(&seat["history"][0]["fairness"]).unwrap();
+        for field in ["dice", "total", "triple"] {
+            assert_eq!(player[field], receipt[field]);
+            assert_eq!(public[field], receipt[field]);
+            assert_eq!(history[field], receipt[field]);
+        }
+        let [a, b, c] = round.result.dice;
+        let won = (a != b || b != c) && a + b + c >= 11;
+        let net = if won { 5 } else { -5 };
+        assert_eq!(round.bettors, vec![(user, bet, net)]);
+        let personal = SicboRoom::bettor_receipt(&round, user, &bet, net);
+        for item in [&player, &personal["fairness"]] {
+            assert_eq!(item["stake"], 5);
+            assert_eq!(item["won"], won);
+            assert_eq!(item["delta"], net);
+        }
+        assert_eq!(seat["delta"], net);
+        assert!(public.get("stake").is_none());
+    }
+
+    #[test]
+    fn game_rule_roulette_bet_lock_and_published_pocket() {
+        use crate::roulette::room::RouletteRoom;
+        use draw_games::roulette::{Selection, Wager};
+        let user = Uuid::new_v4();
+        let bet = vec![Wager {
+            selection: Selection::Number { value: 12 },
+            amount: 5,
+        }];
+        let mut state = bet_at_close::<RouletteRoom>(user, bet, 11_000);
+        assert_eq!(state.deadline_ms, 11_000);
+        // Project a completed spin from the room road, without the persistence worker.
+        state.add_history(
+            json!({"round_no":1, "number":12, "fairness":{"kind":"roulette-room","number":12}}),
+            20,
+        );
+        state.result = Some(12);
+        state.settle_wagers(
+            |bet| draw_games::roulette::payout(bet, 12) - RouletteRoom::stake(bet),
+            10,
+        );
+        let (seat, spectator) = round_views::<RouletteRoom>(&state, user, 11_000);
+        for view in [&seat, &spectator] {
+            assert_eq!(view["phase"], "result");
+            assert!(view["bet_close_ms"].is_null());
+            assert_eq!(view["history"][0]["number"], 12);
+            assert_eq!(view["result"]["number"], 12);
+            assert_eq!(view["result"]["fairness"]["number"], 12);
+        }
+        assert_eq!(seat["delta"], 175);
+        assert_eq!(seat["result"]["fairness"]["stake"], 5);
+        assert_eq!(seat["result"]["fairness"]["payout"], 180);
+        assert!(spectator["result"]["fairness"]["wagers"].is_null());
+        RouletteRoom::reopen(&mut state, 18_000);
+        let (seat, spectator) = round_views::<RouletteRoom>(&state, user, 18_000);
+        for view in [seat, spectator] {
+            assert_eq!(view["phase"], "betting");
+            assert!(view["result"].is_null());
+            assert_eq!(view["history"][0]["number"], 12);
+        }
+    }
 
     #[test]
     fn baccarat_pair_bets_follow_room_options() {

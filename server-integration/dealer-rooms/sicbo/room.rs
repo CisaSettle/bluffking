@@ -562,6 +562,28 @@ pub(crate) fn settle_fixture(state: &mut State, uid: Uuid) -> Round {
 }
 
 #[test]
+fn game_rule_sicbo_small_big_and_triple_net_payouts() {
+    // Cover all 216 ordered rolls. A triple takes precedence on both sides of 10/11.
+    for a in 1..=6 {
+        for b in 1..=6 {
+            for c in 1..=6 {
+                let dice = [a, b, c];
+                let expected = if a == b && b == c {
+                    [-5, -5, 150]
+                } else if a + b + c <= 10 {
+                    [5, -5, -5]
+                } else {
+                    [-5, 5, -5]
+                };
+                let deltas = [Side::Small, Side::Big, Side::Triple]
+                    .map(|side| Wager { side, stake: 5 }.delta(dice));
+                assert_eq!(deltas, expected, "dice {dice:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sicbo_betting_window_for_first_and_next_round() {
     let mut state = State::new(1_000, vec![], false);
     assert_eq!(state.bet_close_ms(BET_LOCK_MS), 9_000);

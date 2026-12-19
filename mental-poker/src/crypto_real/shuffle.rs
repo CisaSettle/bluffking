@@ -246,11 +246,11 @@ pub struct ReencProof {
     // U64 (dual-AI OSS review): doc corrected — the old formula was garbled
     // (`Tf = (Σ v_j·D_in1[j]) + (Σ v_j·D_in2[j])·0 …`); the prover computes a
     // plain per-coordinate sum over the `f`-blinders `v_j` (see `Shuffle::prove`).
-    /// `Tf1 = Σ_j v_j·D_in[j].c1` — first coordinate of the sigma commitment
+    /// `Tf1 = Σ_j v_j·D_in[j].c1 + w_f·G` — first coordinate of the sigma commitment
     /// binding the `f`-blinders `v_j` to the input-deck linear combination
     /// (its response is `z_f`; checked by Eq-A1 in `verify_reenc`).
     pub tf1: String,
-    /// `Tf2 = Σ_j v_j·D_in[j].c2` — second coordinate of the same commitment
+    /// `Tf2 = Σ_j v_j·D_in[j].c2 + w_f·Q` — second coordinate of the same commitment
     /// (checked by Eq-A2 in `verify_reenc`).
     pub tf2: String,
     /// `Tb_j = v_j·G + u_j·H` — **per-element** commitments binding each `f_j`
@@ -258,7 +258,7 @@ pub struct ReencProof {
     /// homomorphic sum (`Tf`) and the committed `f` (Part B) use index-matched
     /// `f_j` — not merely an equal aggregate (closes the redistribution gap).
     pub tb: Vec<String>,
-    /// Response `z_R = w + c·R`.
+    /// Response `z_R = w + w_f + c·R`.
     pub z_r: String,
     /// Responses `z_f_j = v_j + c·f_j` (one per element).
     pub z_f: Vec<String>,
@@ -647,14 +647,25 @@ fn prove_reenc<R: RngCore + CryptoRng>(
     // Sigma over R (two bases G, Q), AND over the f_j / b_j used to form
     // Σ f_j·D_in[j] and Σ b_j·H. One joint challenge c_a.
     let w = Scalar::random(rng); // blinder for R
+                                 // Second (G, Q) blinder, carried by Tf. The input deck of a dealer-locked
+                                 // shuffle is a trivial encryption (c1 = O, c2 = M_j), so an unblinded
+                                 // Tf2 = Σ v_j·M_j together with the published z_f would open
+                                 // Σ f_j·M_j = (Σ z_f_j·M_j − Tf2)/c: one plaintext equation in the hidden
+                                 // deck per proof, and the whole deck after about N proofs of one hand.
+                                 // With the blinder, Tf is a fresh ElGamal encryption under Q and that
+                                 // difference stays masked by w_f·Q. The verifier only uses Tf + T, so the
+                                 // equations and the wire format are unchanged.
+    let w_f = Scalar::random(rng);
     let v: Vec<Scalar> = (0..n).map(|_| Scalar::random(rng)).collect(); // blinders for f_j
     let u: Vec<Scalar> = (0..n).map(|_| Scalar::random(rng)).collect(); // blinders for b_j
 
     let t1 = &w * GT;
     let t2 = w * q;
-    // Tf = Σ_j v_j·D_in[j]  (a ciphertext: bind blinders to the input deck).
-    let tf1: RistrettoPoint = (0..n).map(|j| v[j] * input[j].c1).sum();
-    let tf2: RistrettoPoint = (0..n).map(|j| v[j] * input[j].c2).sum();
+    // Tf = Σ_j v_j·D_in[j] + w_f·(G, Q)  (a ciphertext: bind blinders to the
+    // input deck, re-randomised so it reveals no plaintext combination).
+    let tf1: RistrettoPoint =
+        (0..n).map(|j| v[j] * input[j].c1).sum::<RistrettoPoint>() + &w_f * GT;
+    let tf2: RistrettoPoint = (0..n).map(|j| v[j] * input[j].c2).sum::<RistrettoPoint>() + w_f * q;
     // Tb_j = v_j·G + u_j·H — PER-ELEMENT, binding the same v_j to each f
     // commitment's opening (so Part A's f_j and the committed Cf_j are
     // index-matched, not just equal in aggregate).
@@ -669,7 +680,7 @@ fn prove_reenc<R: RngCore + CryptoRng>(
     }
     let c_a = challenge_scalar(t, b"c_a");
 
-    let z_r = w + c_a * r_agg;
+    let z_r = w + w_f + c_a * r_agg;
     let z_f: Vec<Scalar> = (0..n).map(|j| v[j] + c_a * f[j]).collect();
     let z_b: Vec<Scalar> = (0..n).map(|j| u[j] + c_a * b[j]).collect();
 
@@ -1290,5 +1301,61 @@ fn uniform_below<R: RngCore + CryptoRng>(rng: &mut R, bound: usize) -> usize {
         if v < zone {
             return (v % bound) as usize;
         }
+    }
+}
+
+#[cfg(test)]
+mod reenc_blinding_tests {
+    use super::*;
+    use rand::rngs::OsRng;
+
+    /// A dealer-locked input deck is a trivial encryption, so the published
+    /// responses must not open `Σ f_j·M_j` (a plaintext equation in the
+    /// hidden deck) through `(Σ z_f_j·M_j − Tf2)/c`.
+    #[test]
+    fn reenc_proof_does_not_open_plaintext_combination() {
+        let deck = crate::crypto_real::ec::canonical_starting_deck();
+        let input: Vec<Ct> = deck.iter().cloned().collect();
+        let n = input.len();
+        let q = &Scalar::random(&mut OsRng) * GT;
+        let h = *pedersen_h();
+
+        let shuffle = Shuffle::perform(input.clone(), &q, &mut OsRng);
+        let proof = shuffle.prove("dealer", 0, &mut OsRng);
+        assert!(verify_shuffle(
+            "dealer",
+            0,
+            &deck_hash(&shuffle.input),
+            &deck_hash(&shuffle.output),
+            &point_to_hex(&q),
+            &proof
+        ));
+
+        let f: Vec<Scalar> = (0..n).map(|_| Scalar::random(&mut OsRng)).collect();
+        let b: Vec<Scalar> = (0..n).map(|_| Scalar::random(&mut OsRng)).collect();
+        let r = Scalar::random(&mut OsRng);
+        let mut prover = Transcript::new(b"reenc-blinding");
+        let p = prove_reenc(&mut prover, &input, &f, &b, r, &q, &h, &mut OsRng);
+
+        let mut replay = Transcript::new(b"reenc-blinding");
+        replay.append_message(b"A_T1", &hex::decode(&p.t1).unwrap());
+        replay.append_message(b"A_T2", &hex::decode(&p.t2).unwrap());
+        replay.append_message(b"A_Tf1", &hex::decode(&p.tf1).unwrap());
+        replay.append_message(b"A_Tf2", &hex::decode(&p.tf2).unwrap());
+        for tb in &p.tb {
+            replay.append_message(b"A_Tb", &hex::decode(tb).unwrap());
+        }
+        let c = challenge_scalar(&mut replay, b"c_a");
+
+        let tf2 = point_from_hex(&p.tf2).unwrap();
+        let opened: RistrettoPoint = p
+            .z_f
+            .iter()
+            .zip(&input)
+            .map(|(z, ct)| scalar_from_hex(z).unwrap() * ct.c2)
+            .sum::<RistrettoPoint>()
+            - tf2;
+        let hidden: RistrettoPoint = f.iter().zip(&input).map(|(f_j, ct)| f_j * ct.c2).sum();
+        assert_ne!(c.invert() * opened, hidden);
     }
 }

@@ -1289,6 +1289,58 @@ mod tests {
     }
 
     #[test]
+    fn game_rule_zjh_own_cards_open_on_look_and_stay_visible_at_showdown() {
+        let mut h = deal(&[100; 3]);
+        let own = h.players[1].cards;
+        assert_eq!(h.visible_dealt(Some(1), 1), None);
+        h.apply(1, Action::Look).unwrap();
+        assert_eq!(h.visible_dealt(Some(1), 1), Some(own.as_slice()));
+        for seat in [1, 2, 0] {
+            h.apply(seat, Action::Call).unwrap();
+        }
+        assert!(h.finished());
+        assert_eq!(h.visible_dealt(Some(1), 1), Some(own.as_slice()));
+    }
+
+    #[test]
+    fn game_rule_zjh_opponent_and_spectator_see_only_live_hands_at_showdown() {
+        let mut h = deal(&[100; 3]);
+        h.apply(1, Action::Look).unwrap();
+        h.apply(1, Action::Call).unwrap();
+        h.apply(2, Action::Fold).unwrap();
+        for viewer in [Some(0), None] {
+            assert_eq!(h.visible_dealt(viewer, 1), None);
+            assert_eq!(h.visible_dealt(viewer, 2), None);
+        }
+        h.apply(0, Action::Call).unwrap();
+        assert!(h.finished());
+        for viewer in [Some(0), None] {
+            assert_eq!(
+                h.visible_dealt(viewer, 1),
+                Some(h.players[1].cards.as_slice())
+            );
+            assert_eq!(h.visible_dealt(viewer, 2), None);
+        }
+    }
+
+    #[test]
+    fn game_rule_zjh_ace_high_wins_the_pot_with_one_looked_call() {
+        let mut h = deal(&[100; 3]);
+        h.apply(1, Action::Look).unwrap();
+        for seat in [1, 2, 0] {
+            h.apply(seat, Action::Call).unwrap();
+        }
+        // A-Q-9 beats Q-J-2 and 9-4-2. Three antes plus calls of 2, 1 and 1.
+        assert_eq!(h.players[1].value.category, Category::HighCard);
+        assert_eq!(h.players[1].value.keys, [14, 12, 9]);
+        let outcome = h.outcome.unwrap();
+        assert!(outcome.showdown);
+        assert_eq!(outcome.winners, [1]);
+        assert_eq!(outcome.pot, 7);
+        assert_eq!(outcome.deltas, [(0, -2), (1, 4), (2, -2)]);
+    }
+
+    #[test]
     fn compare_loser_waits_for_result_even_if_winner_later_folds_or_loses() {
         let mut h = deal(&[100; 5]);
         h.cfg.max_rounds = 3;

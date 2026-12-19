@@ -92,6 +92,10 @@ impl<R: AuditedRoom> Journal<R> {
 }
 
 impl<R: AuditedRoom> DealerSettlement for Journal<R> {
+    fn settled_round_id(&self) -> Option<Uuid> {
+        None
+    }
+
     fn participants(&self) -> Vec<Uuid> {
         match &self.entry {
             Entry::Acceptance { user_id, .. } => vec![*user_id],

@@ -81,6 +81,14 @@ pub enum Phase {
     Ready,
 }
 impl Pending {
+    /// A queued checkpoint never needs to keep the live deck cache alive.
+    pub(crate) fn checkpoint(&self) -> Self {
+        Self {
+            deck: None,
+            ..self.clone()
+        }
+    }
+
     pub fn new(
         eligible: Vec<(usize, u64)>,
         owners: BTreeMap<usize, Option<Uuid>>,

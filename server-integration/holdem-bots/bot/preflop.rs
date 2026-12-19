@@ -752,20 +752,30 @@ pub(super) fn decide_nit_facing_open(
     }
 }
 
-/// Standard 3-bet size: 3x the open in position, 4x out of position, plus
-/// one open per caller already in the pot (squeeze).
+/// Standard 3-bet size: 3x the open in position, 4x out of position,
+/// plus the chips from callers. Count each seat once: a player who limped
+/// and then matched the open has put in one open, not two.
 pub(super) fn emit_standard_three_bet(ctx: &mut DecisionContext<'_>) -> PlayerAction {
-    let size = standard_three_bet(
-        ctx.current_bet.0,
-        is_in_position(ctx),
-        ctx.num_callers_so_far,
-    );
-    emit_selected_three_bet(ctx, size)
-}
-
-fn standard_three_bet(open: u32, in_position: bool, callers: u8) -> u32 {
-    let multiple = if in_position { 3.0 } else { 4.0 } + f64::from(callers);
-    (f64::from(open) * multiple).round() as u32
+    let open = ctx.current_bet.0;
+    let base = open.saturating_mul(if is_in_position(ctx) { 3 } else { 4 });
+    let extra = match ctx.public_history {
+        Some(history) if ctx.persona == BotPersona::Shark && ctx.table.is_known() => {
+            let opener = preflop_opener_seat(ctx);
+            ctx.table
+                .seats
+                .iter()
+                .filter(|s| s.seat != ctx.seat && Some(s.seat) != opener)
+                .filter(|s| {
+                    history.iter().any(|a| {
+                        a.street == Street::Preflop && a.seat == s.seat && a.is_call_like()
+                    })
+                })
+                .map(|s| s.committed_this_street.min(open))
+                .fold(0u32, u32::saturating_add)
+        }
+        _ => open.saturating_mul(u32::from(ctx.num_callers_so_far)),
+    };
+    emit_selected_three_bet(ctx, base.saturating_add(extra))
 }
 
 /// A light re-raise needs a player who can still fold, and must not become a
@@ -785,7 +795,12 @@ fn emit_selected_three_bet(ctx: &mut DecisionContext<'_>, raise_to: u32) -> Play
                 speculative_preflop_call(ctx)
             };
         }
-        if preflop_raise_would_jam(ctx, raise_to) && !short_stack_value {
+        // A deep third seat can make a stack-off against the opener look
+        // like a small raise. Keep light 3-bets below both limits.
+        if !short_stack_value
+            && (preflop_raise_would_jam(ctx, raise_to)
+                || (ctx.persona == BotPersona::Shark && !sized_against_aggressor(ctx, raise_to)))
+        {
             return speculative_preflop_call(ctx);
         }
     }
@@ -1380,9 +1395,10 @@ mod tests {
     use crate::bot::preflop_blueprint::snapshot_with;
     use engine::{card::parse_card, GameHand, PlayerId, PokerRng};
 
-    fn raised_then_called(stacks: [u32; 3], raises: &[u32]) -> GameHand {
+    fn play_preflop(stacks: &[u32], actions: impl IntoIterator<Item = PlayerAction>) -> GameHand {
         let seats = stacks
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
             .map(|(i, stack)| (PlayerId(i as u64 + 1), Chips(stack), i as u8))
             .collect();
@@ -1394,16 +1410,90 @@ mod tests {
             PokerRng::from_seed_bytes([45; 32]),
         );
         game.start().unwrap();
-        for &size in raises {
-            let raise = PlayerAction::Raise {
-                amount: Chips(size),
-            };
-            game.apply_action(game.snapshot().current_actor.unwrap(), raise)
+        for action in actions {
+            game.apply_action(game.snapshot().current_actor.unwrap(), action)
                 .unwrap();
         }
-        game.apply_action(game.snapshot().current_actor.unwrap(), PlayerAction::Call)
-            .unwrap();
         game
+    }
+
+    fn raise_to(chips: u32) -> PlayerAction {
+        PlayerAction::Raise {
+            amount: Chips(chips),
+        }
+    }
+
+    fn raised_then_called(stacks: [u32; 3], raises: &[u32]) -> GameHand {
+        let actions = raises
+            .iter()
+            .copied()
+            .map(raise_to)
+            .chain([PlayerAction::Call]);
+        play_preflop(&stacks, actions)
+    }
+
+    fn shark_three_bet(game: &GameHand, cards: [&str; 2]) -> PlayerAction {
+        snapshot_with(
+            game,
+            |_| {},
+            |ctx| {
+                ctx.last_aggressor_seat = preflop_opener_seat(ctx);
+                ctx.position = ctx.table.position_of(ctx.seat).unwrap();
+                ctx.stack_bb = ctx.stack_chips / ctx.big_blind;
+                ctx.num_callers_so_far = game
+                    .current_street_action_facts()
+                    .iter()
+                    .filter(|f| f.is_call_like())
+                    .count() as u8;
+                let [a, b] = cards.map(|s| parse_card(s).unwrap());
+                ctx.hole = HoleCards::new(a, b);
+                emit_standard_three_bet(ctx)
+            },
+        )
+    }
+
+    #[test]
+    fn shark_prices_limpers_and_checks_the_openers_effective_stack() {
+        use PlayerAction::{Call, Fold};
+        // Four limps, BTN to 72.5 BB, SB folds. BB has deep limpers behind.
+        let response = |button, cards| {
+            let game = play_preflop(
+                &[button, 8272, 29948, 16129, 8705, 25356, 10190, 2885, 9561],
+                [Call, Call, Call, Fold, Fold, Call, raise_to(725), Fold],
+            );
+            shark_three_bet(&game, cards)
+        };
+        // Out of position: 4 x 725 + 4 x 10. AA keeps its value raise.
+        assert_eq!(response(5140, ["Ah", "Ad"]), raise_to(2940));
+        assert_eq!(response(5140, ["8h", "8d"]), Fold);
+        // 2940 is exactly 40% of 7350. Only the opener's stack varies.
+        assert_eq!(response(7350, ["8h", "8d"]), raise_to(2940));
+        assert_eq!(response(7349, ["8h", "8d"]), Fold);
+    }
+
+    #[test]
+    fn shark_can_still_flat_a_cheap_open_when_a_light_three_bet_is_too_large() {
+        use PlayerAction::{Call, Fold};
+        // Three deep limpers, CO opens, BTN calls, SB folds. BB can call
+        // 65, but a raise to 405 would commit over 40% against the CO.
+        let game = play_preflop(
+            &[5000, 5000, 5000, 5000, 5000, 5000, 905],
+            [Call, Call, Call, raise_to(75), Call, Fold],
+        );
+        assert_eq!(shark_three_bet(&game, ["Jc", "Tc"]), Call);
+    }
+
+    #[test]
+    fn shark_counts_caller_chips_once_and_excludes_its_own_limp() {
+        use PlayerAction::{Call, Fold};
+        let aces = ["Ah", "Ad"];
+        // BTN opens, SB calls in full or for its last chips, BB raises.
+        let facing_call = |sb| raised_then_called([5000, sb, 5000], &[30]);
+        assert_eq!(shark_three_bet(&facing_call(5000), aces), raise_to(150));
+        assert_eq!(shark_three_bet(&facing_call(15), aces), raise_to(135));
+        // UTG and Shark limp, BTN opens, blinds fold, UTG completes to 30.
+        let game = play_preflop(&[5000; 5], [Call, Call, raise_to(30), Fold, Fold, Call]);
+        assert_eq!(shark_three_bet(&game, aces), raise_to(150));
     }
 
     #[test]
