@@ -377,22 +377,118 @@ fn river_bluff_priority(hole: HoleCards, board: &BoardCards) -> f64 {
     weight
 }
 
+/// A hint pass walks every possible holding for one seat, price, board and
+/// public action history. Only the target score and whether that holding has
+/// positive blueprint weight can vary. Keep the two distributions separate.
+#[derive(Default)]
+struct HintRanges {
+    blueprint: std::cell::OnceCell<Option<preflop_blueprint::FlopReach>>,
+    distributions: [Option<HintRange>; 2],
+}
+
+struct HintRange {
+    base: ReachProfile,
+    weighted: Vec<(PostflopScore, f64)>,
+    percentiles: std::collections::BTreeMap<PostflopScore, f64>,
+}
+
+impl HintRange {
+    fn profile(&mut self, score: PostflopScore) -> ReachProfile {
+        // Preserve the original enumeration and floating-point addition order
+        // even for ties. Sorting or grouping the weights could change a call
+        // right at a threshold.
+        let percentile = *self.percentiles.entry(score).or_insert_with(|| {
+            let (mut total, mut below, mut ties) = (0.0, 0.0, 0.0);
+            for &(candidate, weight) in &self.weighted {
+                total += weight;
+                match candidate.cmp(&score) {
+                    std::cmp::Ordering::Less => below += weight,
+                    std::cmp::Ordering::Equal => ties += weight,
+                    std::cmp::Ordering::Greater => {}
+                }
+            }
+            percentile_of(total, below, ties)
+        });
+        ReachProfile {
+            score,
+            percentile,
+            ..self.base
+        }
+    }
+}
+
+fn percentile_of(total: f64, below: f64, ties: f64) -> f64 {
+    if total > 0.0 {
+        ((below + 0.5 * ties) / total).clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+thread_local! {
+    static HINT_RANGES: std::cell::RefCell<Option<HintRanges>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Only wrap the synchronous loop of one cash hint pass. No reuse across
+/// seats, model comparisons or jobs, even when a bot panics on the worker.
+pub(crate) fn with_hint_ranges<R>(pass: impl FnOnce() -> R) -> R {
+    struct Restore(Option<HintRanges>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HINT_RANGES.set(self.0.take());
+        }
+    }
+    let _restore = Restore(HINT_RANGES.replace(Some(HintRanges::default())));
+    pass()
+}
+
+pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
+    let be = engine::eval::board_eval(ctx.board);
+    let score = postflop_score(ctx.hole, ctx.board, &be);
+    let applies =
+        |r: &&preflop_blueprint::FlopReach| r.weight(ctx.seat, ctx.hole).is_some_and(|w| w > 0.0);
+    if ctx.persona == BotPersona::Shark {
+        if let Some(profile) = HINT_RANGES.with_borrow_mut(|memo| {
+            let memo = memo.as_mut()?;
+            let reach = memo
+                .blueprint
+                .get_or_init(|| preflop_blueprint::flop_reach(ctx))
+                .as_ref()
+                .filter(applies);
+            let range = memo.distributions[usize::from(reach.is_some())].get_or_insert_with(|| {
+                let mut weighted = Vec::new();
+                let base = enumerate_reach(ctx, &be, score, reach, |s, w| weighted.push((s, w)));
+                HintRange {
+                    base,
+                    weighted,
+                    percentiles: Default::default(),
+                }
+            });
+            Some(range.profile(score))
+        }) {
+            return profile;
+        }
+    }
+    let reach = (ctx.persona == BotPersona::Shark)
+        .then(|| preflop_blueprint::flop_reach(ctx))
+        .flatten();
+    enumerate_reach(ctx, &be, score, reach.as_ref().filter(applies), |_, _| {})
+}
+
 /// Enumerate the hero's reach range on the current board. Each combination
 /// that does not clash with a board card carries its class reach weight; the
 /// hero's own cards are not removed (the range is what an opponent can put the
 /// hero on). Cost: ≤ 1,326 bitset ranks per call.
-pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
+fn enumerate_reach(
+    ctx: &DecisionContext<'_>,
+    be: &engine::eval::BoardEval,
+    score: PostflopScore,
+    reach: Option<&preflop_blueprint::FlopReach>,
+    mut observe: impl FnMut(PostflopScore, f64),
+) -> ReachProfile {
     let role = reach_role(ctx);
-    // Use the frequencies of the actions that actually led this seat to the
-    // flop. The percentile describes the seat's own range on this board.
-    let reach = (ctx.persona == BotPersona::Shark)
-        .then(|| preflop_blueprint::flop_reach(ctx))
-        .flatten()
-        .filter(|r| r.weight(ctx.seat, ctx.hole).is_some_and(|w| w > 0.0));
     let line = (ctx.persona == BotPersona::Shark && ctx.public_history.is_some())
-        .then(|| LineEvidence::with_reach(ctx, ctx.seat, reach.as_ref()));
-    let be = engine::eval::board_eval(ctx.board);
-    let score = postflop_score(ctx.hole, ctx.board, &be);
+        .then(|| LineEvidence::with_reach(ctx, ctx.seat, reach));
     let board_cards = ctx.board.all_cards();
     // One weight per hand class (169), looked up per combination.
     let mut class_weights = [None; CLASS_SLOTS];
@@ -423,7 +519,6 @@ pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
             let class = hand_class(hole);
             let w = *class_weights[class_slot(class)].get_or_insert_with(|| {
                 reach
-                    .as_ref()
                     .and_then(|r| r.weight(ctx.seat, hole))
                     .unwrap_or_else(|| reach_weight(role, class))
             });
@@ -436,7 +531,8 @@ pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
             if w <= 0.0 {
                 continue;
             }
-            let s = postflop_score(hole, ctx.board, &be);
+            let s = postflop_score(hole, ctx.board, be);
+            observe(s, w);
             if ctx.street == Street::River {
                 if s.tier <= TIER_GUTSHOT {
                     river_bluff_mass += w * river_bluff_priority(hole, ctx.board);
@@ -484,7 +580,7 @@ pub fn reach_profile(ctx: &DecisionContext<'_>) -> ReachProfile {
     ReachProfile {
         role,
         score,
-        percentile: ((below + 0.5 * ties) / total).clamp(0.0, 1.0),
+        percentile: percentile_of(total, below, ties),
         mass_at_or_above,
         draw_mass: draw_mass / total,
         river_bluff_mass: river_bluff_mass / total,
@@ -799,8 +895,9 @@ pub(super) fn river_polar_bet_with_frequency(
     // The bluff budget at each size follows the frequency of its own value
     // bets; a read of the opponent's folds scales it and adds value bets.
     let base = open_bet_freq(ctx, ctx.profile.third_barrel_pct, true);
-    let [thin_value_frequency, polar_value_frequency] =
-        lean.value.map(|more| (base + (1.0 - base) * more.clamp(0.0, 1.0)).clamp(0.0, 1.0));
+    let [thin_value_frequency, polar_value_frequency] = lean
+        .value
+        .map(|more| (base + (1.0 - base) * more.clamp(0.0, 1.0)).clamp(0.0, 1.0));
     let [thin_frequency, polar_frequency] = lean.bluff.map(|scale| base * scale.max(0.0));
     let polar_size = lean.polar_size;
     let thin_percentile = thin_percentile.clamp(0.0, 1.0);
@@ -1574,6 +1671,98 @@ mod blueprint_tests {
     use super::*;
     use crate::bot::preflop_blueprint::snapshot_with;
     use engine::{Card, GameHand, PlayerId, PokerRng, Suit};
+
+    #[test]
+    fn hint_pass_preserves_every_holding_with_and_without_blueprint() {
+        use rand::SeedableRng;
+        let mut game = GameHand::new_with_rng(
+            (0..3)
+                .map(|s| (PlayerId(s as u64 + 1), Chips(1000), s))
+                .collect(),
+            0,
+            Chips(10),
+            Chips(5),
+            PokerRng::from_seed_bytes([13; 32]),
+        );
+        game.start().unwrap();
+        let act = |game: &mut GameHand, action| {
+            game.apply_action(game.snapshot().current_actor.unwrap(), action)
+                .unwrap();
+        };
+        act(&mut game, PlayerAction::Raise { amount: Chips(25) });
+        act(&mut game, PlayerAction::Call);
+        act(&mut game, PlayerAction::Call);
+        for street in [Street::Flop, Street::Turn, Street::River] {
+            assert_eq!(game.snapshot().street, street);
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    let board = ctx.board.all_cards();
+                    let cards: Vec<_> = Rank::ALL
+                        .into_iter()
+                        .flat_map(|r| Suit::ALL.map(|s| Card::new(r, s)))
+                        .filter(|c| !board.contains(c))
+                        .collect();
+                    let holdings: Vec<_> = cards
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(i, &a)| {
+                            cards[i + 1..].iter().map(move |&b| HoleCards::new(a, b))
+                        })
+                        .collect();
+                    // The solved strategy can assign positive weight to all
+                    // holdings. Exercise the fallback explicitly on the turn.
+                    ctx.plain_cash = street != Street::Turn;
+                    let reach = preflop_blueprint::flop_reach(ctx);
+                    assert_eq!(reach.is_some(), ctx.plain_cash);
+                    let mut used = [false; 2];
+                    for &hole in &holdings {
+                        let covered = reach
+                            .as_ref()
+                            .and_then(|r| r.weight(ctx.seat, hole))
+                            .is_some_and(|w| w > 0.);
+                        used[usize::from(covered)] = true;
+                    }
+                    assert_eq!(used[1], ctx.plain_cash);
+                    let model = Default::default();
+                    let opponents = OpponentModel::new(&model);
+                    let mut run = || {
+                        holdings
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &hole)| {
+                                ctx.hole = hole;
+                                *ctx.rng = StdRng::seed_from_u64(i as u64);
+                                (
+                                    reach_profile(ctx),
+                                    hint_read::recommend(ctx, &opponents, false),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let expected = run();
+                    let actual = with_hint_ranges(|| {
+                        let results = run();
+                        HINT_RANGES.with_borrow(|ranges| {
+                            let ranges = ranges.as_ref().unwrap();
+                            assert_eq!(ranges.distributions.each_ref().map(Option::is_some), used);
+                        });
+                        results
+                    });
+                    HINT_RANGES.with_borrow(|ranges| assert!(ranges.is_none()));
+                    for ((hole, plain), cached) in holdings.iter().zip(expected).zip(actual) {
+                        assert_eq!(plain, cached, "{street:?} {hole:?}");
+                    }
+                },
+            );
+            if street != Street::River {
+                act(&mut game, PlayerAction::Raise { amount: Chips(35) });
+                act(&mut game, PlayerAction::Call);
+                act(&mut game, PlayerAction::Call);
+            }
+        }
+    }
 
     #[test]
     fn ordinary_flop_frequencies_are_ranked_in_the_range_that_played_preflop() {

@@ -27,6 +27,35 @@ pub struct AllInPublic {
     pub mushrooms: Option<MushroomPublic>,
 }
 
+impl AllInPublic {
+    /// A call closes the betting even though the bettor still has chips.
+    /// Both the session and the range model must recognise this spot.
+    pub(crate) fn covered_call(
+        street: Street,
+        seat: u8,
+        to_call: Chips,
+        seats: &[SeatPublic],
+    ) -> bool {
+        if !matches!(street, Street::Flop | Street::Turn) {
+            return false;
+        }
+        let Some(hero) = seats.iter().find(|s| s.seat == seat && !s.folded) else {
+            return false;
+        };
+        let mut others = seats.iter().filter(|s| s.seat != seat && !s.folded);
+        hero.stack > 0
+            && to_call.0 >= hero.stack
+            && others.next().is_some_and(|s| {
+                !s.all_in
+                    && s.stack > 0
+                    && s.committed_this_street
+                        .checked_sub(hero.committed_this_street)
+                        == Some(to_call.0)
+            })
+            && others.next().is_none()
+    }
+}
+
 /// Planted chips the small blind takes by winning the main pot alone.
 #[derive(Debug, Clone)]
 pub struct MushroomPublic {
@@ -353,7 +382,7 @@ fn postflop_folder(
             .into_iter()
             .filter(|(h, _)| mask(*h) & public == 0)
             .unzip();
-        apply_strength_evidence(&holes, &mut weights, &street_board, fraction, folded);
+        apply_strength_evidence(&holes, &mut weights, &street_board, fraction, folded, 1.0);
         range = holes.into_iter().zip(weights).collect();
         if folded {
             let initial: f64 = range
@@ -543,7 +572,19 @@ fn pools(
                     if a.street == Street::Turn {
                         board.river = None;
                     }
-                    keep_strongest(&combos, &mut weights, &board, fraction);
+                    let residual = if Some(index) == facing_wager && !terminal_shove {
+                        bet_residual(ctx, a)
+                    } else {
+                        1.0
+                    };
+                    apply_strength_evidence(
+                        &combos,
+                        &mut weights,
+                        &board,
+                        fraction,
+                        false,
+                        residual,
+                    );
                 }
             }
             // Each narrowing step is an authored guess, and several of them
@@ -674,18 +715,30 @@ pub(super) fn keep_strongest(
     board: &BoardCards,
     fraction: f64,
 ) {
-    apply_strength_evidence(combos, weights, board, fraction, false);
+    apply_strength_evidence(combos, weights, board, fraction, false, 1.0);
 }
 
 /// Share of its weight a strong draw keeps at least.
 const DRAW_KEEP: f64 = 0.55;
 
-fn apply_strength_evidence(
+/// A fixed draw and air floor becomes a *larger* part of a narrowing
+/// range. Keep less of those speculative hands on large opens this player
+/// has repeatedly won when called. Leave the separate shove model alone.
+pub(super) fn bet_residual(ctx: &DecisionContext<'_>, wager: &PublicAction) -> f64 {
+    if opening_read::large_open(ctx, wager) && ctx.line_pressure.is_finite() {
+        1.0 + ctx.line_pressure.clamp(-1.0, 0.0)
+    } else {
+        1.0
+    }
+}
+
+pub(super) fn apply_strength_evidence(
     combos: &[HoleCards],
     weights: &mut Vec<f64>,
     board: &BoardCards,
     fraction: f64,
     folded: bool,
+    residual: f64,
 ) {
     let be = engine::eval::board_eval(board);
     let mut ranked: Vec<_> = combos
@@ -697,6 +750,8 @@ fn apply_strength_evidence(
     let total: f64 = weights.iter().sum();
     let mut cumulative = 0.0;
     let mut next = weights.clone();
+    let draw_keep = DRAW_KEEP * residual;
+    let noise = 0.04 * residual;
     let mut begin = 0;
     while begin < ranked.len() {
         let mut end = begin + 1;
@@ -708,13 +763,13 @@ fn apply_strength_evidence(
         for &(i, _) in &ranked[begin..end] {
             // The draw floor only matters below it (NaN still takes the max).
             let draw =
-                if (share.is_nan() || share < DRAW_KEEP) && draw_strength(combos[i], board) >= 8 {
-                    DRAW_KEEP
+                if (share.is_nan() || share < draw_keep) && draw_strength(combos[i], board) >= 8 {
+                    draw_keep
                 } else {
                     0.0
                 };
             let continuing = share.max(draw);
-            next[i] *= 0.04 + 0.96 * if folded { 1.0 - continuing } else { continuing };
+            next[i] *= noise + (1.0 - noise) * if folded { 1.0 - continuing } else { continuing };
         }
         cumulative += group;
         begin = end;
@@ -1125,12 +1180,16 @@ pub(super) fn defend(
     let mut current_bet = ctx.current_bet.0;
     let mut to_call = ctx.to_call.0;
     let mut pot = ctx.pot.0;
+    // The short caller has no further decision. Keep the bettor's ordinary
+    // range and actual contribution, including any excess for payouts to refund.
+    let covered = AllInPublic::covered_call(ctx.street, ctx.seat, ctx.to_call, &seats);
     // A wager that leaves its bettor committed is priced as the all-in it is
     // about to become: one chip behind must not change the answer.
     let mut committed = None;
-    if !seats
-        .iter()
-        .any(|s| s.seat != ctx.seat && !s.folded && s.all_in)
+    if !covered
+        && !seats
+            .iter()
+            .any(|s| s.seat != ctx.seat && !s.folded && s.all_in)
     {
         let bettor = mushroom::committed_bettor(ctx)?;
         let s = seats.iter_mut().find(|s| s.seat == bettor)?;
@@ -1175,6 +1234,19 @@ pub(super) fn defend(
         .copied()
         .filter(|s| s.seat != ctx.seat && !s.folded)
         .collect();
+    let forecast = public.squid.as_ref().and_then(Forecast::new);
+    if covered {
+        // Preserve the ordinary side-value policy if this estimator cannot
+        // price the bounty or lacks the forecast for a live squid bonus.
+        let mushrooms = public.mushrooms.as_ref().map_or(0.0, |m| {
+            m.value(ctx.seat, Some(ctx.seat)) - m.value(ctx.seat, ctx.last_aggressor_seat)
+        });
+        if ctx.seven_deuce_bounty > 0.0
+            || (forecast.is_none() && ctx.squid_defense.bonus > mushrooms)
+        {
+            return None;
+        }
+    }
     let known = ctx
         .board
         .iter()
@@ -1196,7 +1268,6 @@ pub(super) fn defend(
     if pools.iter().any(Vec::is_empty) {
         return None;
     }
-    let forecast = public.squid.as_ref().and_then(Forecast::new);
     let mut rng = StdRng::seed_from_u64(0x414c_4c49_4e45_5632);
     let exact_river =
         ctx.street == Street::River && dealt.len() == 1 && live.len() == 1 && live[0].all_in;
@@ -1322,7 +1393,11 @@ pub(super) fn defend(
     }
     let mean = sum / total_weight;
     let variance = (squares / total_weight - mean * mean).max(0.0);
-    let waiting = live.iter().filter(|s| !s.all_in && s.stack > 0).count();
+    let waiting = if covered {
+        0
+    } else {
+        live.iter().filter(|s| !s.all_in && s.stack > 0).count()
+    };
     // Sampling uncertainty plus future-action risk; never counts money in an
     // unreachable side pot. River/closed all-in decisions need no future margin.
     let margin = if exact_river {
@@ -1365,6 +1440,83 @@ mod reach_tests {
     fn act(game: &mut GameHand, a: PlayerAction) {
         game.apply_action(game.snapshot().current_actor.unwrap(), a)
             .unwrap();
+    }
+
+    #[test]
+    fn a_covering_bet_closes_only_a_heads_up_flop_or_turn_call() {
+        let mut players = [0, 1, 2].map(|seat| SeatPublic {
+            seat,
+            stack: 100,
+            committed_this_street: if seat == 1 { 140 } else { 40 },
+            all_in: false,
+            folded: seat == 2,
+        });
+        let covered =
+            |street, seats: &[SeatPublic]| AllInPublic::covered_call(street, 0, Chips(100), seats);
+        assert!(covered(Street::Flop, &players));
+        assert!(covered(Street::Turn, &players));
+        assert!(!covered(Street::Preflop, &players));
+        assert!(!covered(Street::River, &players));
+        players[0].stack += 1;
+        assert!(!covered(Street::Turn, &players));
+        players[0].stack -= 1;
+        players[2].folded = false;
+        assert!(!covered(Street::Turn, &players));
+        players[1].all_in = true;
+        players[1].stack = 0;
+        assert!(!covered(Street::Turn, &players[..2]));
+    }
+
+    #[test]
+    fn covered_turn_call_refunds_the_excess_and_has_no_waiting_player() {
+        use crate::bot::shark::tests::opening;
+        // A 209k stack facing an ordinary 1,144k bet into 762k, including 94k
+        // of dead money. A royal flush makes the chip EV and variance exact.
+        let seats = [0, 1, 2].map(|seat| SeatPublic {
+            seat,
+            stack: if seat == 0 { 209000 } else { 2893000 },
+            committed_this_street: if seat == 1 { 1144000 } else { 0 },
+            all_in: false,
+            folded: seat == 2,
+        });
+        let card = |s| engine::card::parse_card(s).unwrap();
+        let board = BoardCards {
+            flop: Some([card("Qs"), card("Js"), card("Ts")]),
+            turn: Some(card("2d")),
+            river: None,
+        };
+        let mut rng = StdRng::seed_from_u64(1);
+        let mut ctx = opening(&mut rng, &board, &seats);
+        ctx.street = Street::Turn;
+        ctx.plain_cash = false;
+        ctx.last_aggressor_seat = Some(1);
+        ctx.big_blind = 4000;
+        ctx.stack_chips = seats[0].stack;
+        ctx.current_bet = Chips(1144000);
+        ctx.to_call = ctx.current_bet;
+        ctx.pot = Chips(1906000);
+        ctx.hole = HoleCards::new(card("As"), card("Ks"));
+        ctx.all_in_public = Some(AllInPublic {
+            contributions: vec![(0, 334000), (1, 1478000), (2, 94000)],
+            shared_ante: None,
+            mushrooms: None,
+            squid: None,
+        });
+        let stats = std::collections::HashMap::new();
+        let model = OpponentModel::new(&stats);
+        assert_eq!(defend(&mut ctx, &model), Some(PlayerAction::AllIn));
+        let ev = ctx.all_in_evidence.take().unwrap();
+        assert_eq!(ev.call_minus_fold, 971000.0);
+        assert_eq!(ev.margin, 0.0);
+
+        // Unsupported side value stays with the ordinary defence.
+        ctx.hole = HoleCards::new(card("7s"), card("2c"));
+        ctx.seven_deuce_bounty = 80000.0;
+        assert_eq!(defend(&mut ctx, &model), None);
+        ctx.seven_deuce_bounty = 0.0;
+        ctx.squid_defense.bonus = 40000.0;
+        assert_eq!(defend(&mut ctx, &model), None);
+        assert!(ctx.all_in_evidence.is_none());
     }
 
     #[test]

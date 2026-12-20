@@ -70,10 +70,12 @@ pub struct Player {
     /// and all public/private deliveries, as poker does with engine results.
     #[serde(skip)]
     value: std::sync::OnceLock<rules::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bid: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bet: Option<u64>,
     pub revealed: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buy: Option<bool>,
 }
 impl Player {
@@ -86,36 +88,40 @@ pub struct Hand {
     pub cfg: HandConfig,
     pub players: Vec<Player>,
     pub phase: Phase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banker: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
     pub log: Vec<serde_json::Value>,
-    // Random tie-break order and full deck are fixed before any private information leaves the server.
-    pub deck: Vec<Card>,
+    // The checkpoint requires an array here. New hands leave it empty, as
+    // encrypted deals already do. Each player has all five cards at the deal,
+    // and the proof is reconstructed independently from the fairness secret.
+    deck: Vec<Card>,
     pub banker_order: Vec<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_seat: Option<usize>,
     /// The seat the banker invited to take the bank (free) in [`Phase::Buy`].
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sale_target: Option<usize>,
     /// The seat that held the bank before an accepted handoff; the buyer is
     /// then `banker`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sold_by: Option<usize>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fairness: Option<super::fairness::Secret>,
     /// Engine-blind hands: the encrypted deal. `players[].cards` hold
     /// placeholders until every seat has released its shares.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eb: Option<Box<super::engine_blind::Deal>>,
     /// The bank inherited from the previous hand, applied by
     /// [`Hand::start_bidding`] (engine-blind: once the encrypted deck is fixed).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_banker: Option<usize>,
     /// `(seat, phase, ms)` for each decision a connected human sent
     /// themselves, measured from the phase clock. Server-only: read by the
     /// review-only collusion watcher, never sent to clients or persisted
     /// outside the room checkpoint.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decision_ms: Vec<(usize, Phase, u32)>,
 }
 impl Hand {
@@ -133,9 +139,7 @@ impl Hand {
         }) {
             return Err("invalid_hand");
         }
-        let mut hand = Self::build(cfg, seats, banker_order, |i, n| deck[i * 5 + n])?;
-        hand.deck = deck;
-        Ok(hand)
+        Self::build(cfg, seats, banker_order, |i, n| deck[i * 5 + n])
     }
     /// An engine-blind hand: no card exists anywhere yet. It waits in
     /// [`Phase::Deal`] until the players' encrypted deck is fixed.

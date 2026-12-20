@@ -24,6 +24,7 @@
 //! | 34–36 | flop/turn/river big raise over a wager, in big blinds |
 //! | 37 | preflop 4-bet or later, not all-in |
 //! | 40 + postflop line | same postflop wager in a 4-bet or larger pot |
+//! | 106–109 | big multiway opens: pot+ flop, pot+ turn by initiative, delayed river overbet |
 //! | 110–116 | the human's answers to a bot's raise or preflop all-in ([`RaiseRead`]) |
 //! | 117–119 | the human's answers to a bot's sized preflop 4-bet or later ([`RaiseRead`]) |
 //! | 120–123 | the human's folds to a bot's blind steal, 3-bet and raise over a limp ([`RaiseRead`]) |
@@ -342,16 +343,42 @@ pub fn pot_contest(
 pub struct Bettor {
     pub user: Option<Uuid>,
     pub mushroom_sb: bool,
-    /// Some only for Shark against one live opponent.
-    pub heads_up_initiative: Option<bool>,
+    /// Public context for Shark at the decision. The reader reconstructs
+    /// the field at the wager from the folds that followed it.
+    pub spot: Option<WagerSpot>,
 }
 
-// 227–250, after the mushroom wager cells. Only ordinary-pot turn and
-// river opens have IDs 9–14. A raise, shove or four-bet pot never borrows
-// a continuation bet's results.
-fn initiative_line(line: u8, all_in: bool, initiative: bool, mushroom_sb: bool) -> Option<u8> {
-    (!all_in && (9..=14).contains(&line))
-        .then(|| 227 + (line - 9) + 6 * u8::from(initiative) + 12 * u8::from(mushroom_sb))
+#[derive(Clone, Copy)]
+pub struct WagerSpot {
+    pub heads_up: bool,
+    pub initiative: bool,
+    pub flop_checked: bool,
+}
+
+impl WagerSpot {
+    // 227–250 are heads-up turn/river bets, including mushroom small blinds.
+    // Multiway 106–109 exclude those blinds, raises, shoves and four-bet pots.
+    // The delayed overbet is a distinct opportunity to take the pot without
+    // showdown, not evidence that the bettor actually held a bluff.
+    fn line(self, size: u8, wager: &StreetActionFact, mushroom: bool) -> Option<u8> {
+        if wager.stack_after == engine::Chips::ZERO || wager.to_call_before.0 > 0 {
+            return None;
+        }
+        if self.heads_up {
+            return (9..=14).contains(&size).then(|| {
+                227 + (size - 9) + 6 * u8::from(self.initiative) + 12 * u8::from(mushroom)
+            });
+        }
+        if mushroom || wager.amount < wager.pot_before {
+            return None;
+        }
+        match size {
+            6..=8 => Some(106),
+            9..=11 => Some(107 + u8::from(self.initiative)),
+            14 if self.flop_checked && self.initiative => Some(109),
+            _ => None,
+        }
+    }
 }
 
 /// Pressure of the line a bot faces on this street: the street's last wager
@@ -374,7 +401,7 @@ pub fn facing_pressure(
     let Some(Bettor {
         user,
         mushroom_sb,
-        heads_up_initiative,
+        spot,
     }) = human(facts[index].player_id)
     else {
         return 0.0;
@@ -411,11 +438,13 @@ pub fn facing_pressure(
             .map_or(s, |line| {
                 let big = read(postflop_line(line, four_bet_pot));
                 let broad = big + s * (1.0 - big.abs());
-                // A fold between the wager and our turn means this opened multiway.
-                let Some(route) = heads_up_initiative
-                    .filter(|_| index + 1 == facts.len())
-                    .and_then(|initiative| initiative_line(size, all_in, initiative, mushroom_sb))
-                else {
+                // Later folds cannot turn a multiway wager into a heads-up one.
+                let Some(route) = spot.and_then(|mut spot| {
+                    spot.heads_up &= !facts[index + 1..]
+                        .iter()
+                        .any(|f| f.action == PlayerAction::Fold);
+                    spot.line(size, &facts[index], mushroom_sb)
+                }) else {
                     return broad;
                 };
                 // The same pots also inform the broad read. Blend the two
@@ -424,7 +453,15 @@ pub fn facing_pressure(
                 if matched.abs() < DEAD_BAND {
                     return broad;
                 }
-                broad + matched.abs() * (matched - broad)
+                // Shark subtracts one full result before reading the cell.
+                // Let a saturated multiway sample carry the whole read even
+                // when uncontested small pots pull the broad line the other way.
+                let weight = if (106..=109).contains(&route) {
+                    (matched.abs() / (1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE)).min(1.0)
+                } else {
+                    matched.abs()
+                };
+                broad + weight * (matched - broad)
             })
     };
     // Decayed or barely-sampled reads play the base strategy exactly.
@@ -842,17 +879,20 @@ pub fn observe_hand(
                 let prior = &streets[..street_index];
                 let previous = prior.last()?.1.iter().rfind(|f| f.increased_bet);
                 let initiative = previous.is_some_and(|f| f.player_id == h.player);
-                let route = initiative_line(line, all_in, initiative, mushroom)?;
                 let folds = prior
                     .iter()
                     .flat_map(|(_, actions)| actions)
                     .chain(&facts[..index])
                     .filter(|f| f.action == PlayerAction::Fold)
                     .count();
-                let response = direct.first()?;
-                let price = response.stack_before.0.min(response.to_call_before.0);
-                (dealt.len() == folds + 2 && f64::from(price) >= super::commitment::START_BB * bb)
-                    .then_some(route)
+                let spot = WagerSpot {
+                    heads_up: dealt.len() == folds + 2,
+                    initiative,
+                    flop_checked: prior.iter().any(|(s, actions)| {
+                        *s == Street::Flop && !actions.iter().any(|f| f.increased_bet)
+                    }),
+                };
+                spot.line(line, &facts[index], mushroom)
             });
             for squid in [false, true]
                 .into_iter()
@@ -922,7 +962,14 @@ pub fn observe_hand(
                     net: net / bb,
                     outcome,
                 };
-                if let Some(route) = route {
+                if let Some(route) = route.filter(|_| {
+                    // One observation per hand and game, even with many callers.
+                    direct.iter().any(|f| {
+                        bot_squid(f.player_id) == Some(squid)
+                            && f64::from(f.stack_before.0.min(f.to_call_before.0))
+                                >= super::commitment::START_BB * bb
+                    })
+                }) {
                     // Price both folds and showdowns from the start of this
                     // bet. Prior contributions are already in the pot. A fold
                     // wins that pot plus any live bonus for the new bet alone.
@@ -2080,6 +2127,119 @@ mod tests {
     }
 
     #[test]
+    fn delayed_multiway_overbets_learn_once_per_hand_even_for_the_last_responder() {
+        use engine::{Chips, GameHand, PokerRng};
+        use PlayerAction::{Call, Check, Fold, Raise};
+        let user = Uuid::new_v4();
+        let seats = [PlayerId(1), PlayerId(2), PlayerId(3)];
+        let play = |delayed: bool| {
+            let mut game = GameHand::new_with_rng(
+                seats
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &p)| (p, Chips(2000), i as u8))
+                    .collect(),
+                0,
+                Chips(10),
+                Chips(5),
+                PokerRng::from_seed_bytes([12; 32]),
+            );
+            game.start().unwrap();
+            let mut act = |a| {
+                game.apply_action(game.current_actor().unwrap(), a).unwrap();
+            };
+            for a in [Call, Call, Check, Check, Check] {
+                act(a);
+            }
+            if delayed {
+                act(Check);
+            } else {
+                act(Raise { amount: Chips(20) });
+                act(Call);
+                act(Call);
+            }
+            for a in [
+                Check,
+                Check,
+                Raise {
+                    amount: Chips(if delayed { 40 } else { 20 }),
+                },
+                Call,
+                Call,
+                Check,
+                Check,
+                Raise { amount: Chips(225) },
+                Fold,
+                if delayed { Fold } else { Call },
+            ] {
+                act(a);
+            }
+            [Street::Preflop, Street::Flop, Street::Turn, Street::River]
+                .map(|s| (s, game.street_action_facts(s)))
+        };
+        let delayed = play(true);
+        let triple = play(false);
+        let facts = &delayed[3].1;
+        assert_eq!(facts[2].pot_before, Chips(150));
+        assert_eq!(facts[..4], triple[3].1[..4]);
+        let record = |steal: bool| {
+            observe_hand(
+                true,
+                (5, 10),
+                if steal { &delayed } else { &triple },
+                &seats,
+                |p| (p != seats[0]).then_some(true),
+                [HumanResult {
+                    player: seats[0],
+                    user,
+                    start: 2000,
+                    end: if steal { 2100 } else { 2325 },
+                    awarded: if steal { 375 } else { 600 },
+                    luck: 0.,
+                    token: 100.,
+                    mushroom_prize: 0,
+                    bluff: false,
+                    shown: None,
+                }],
+                [],
+            )
+        };
+        let read = |owner, last: bool, flop_checked, initiative| {
+            facing_pressure(
+                |line, id| player_pressure(BotPersona::Shark, true, true, line, id),
+                Street::River,
+                &facts[..if last { 4 } else { 3 }],
+                (5, 10),
+                225,
+                false,
+                |_| {
+                    Some(Bettor {
+                        user: Some(owner),
+                        mushroom_sb: false,
+                        spot: Some(WagerSpot {
+                            heads_up: last,
+                            initiative,
+                            flop_checked,
+                        }),
+                    })
+                },
+            )
+        };
+        record(true);
+        assert_eq!(read(user, true, true, true), 0.);
+        for _ in 0..12 {
+            record(false);
+            record(true);
+        }
+        let late = read(user, true, true, true);
+        assert!(late > 0.);
+        assert!((late - read(user, false, true, true)).abs() < 1e-6);
+        assert!(read(user, true, false, true) < 0.);
+        assert!(late > read(user, true, true, false));
+        assert_eq!(read(Uuid::new_v4(), true, true, true), 0.);
+    }
+
+    #[test]
     fn same_river_size_learns_opposite_results_after_a_barrel_and_a_check_through() {
         use engine::{Chips, GameHand, PokerRng};
         let user = Uuid::new_v4();
@@ -2152,7 +2312,7 @@ mod tests {
                 [],
             );
         };
-        let read = |id, init, price, mushroom, deep| {
+        let read = |id, init: Option<bool>, price, mushroom, deep| {
             facing_pressure(
                 |line, owner| player_pressure(BotPersona::Shark, true, false, line, owner),
                 Street::River,
@@ -2163,7 +2323,11 @@ mod tests {
                 |_| {
                     Some(Bettor {
                         user: Some(id),
-                        heads_up_initiative: init,
+                        spot: init.map(|initiative| WagerSpot {
+                            heads_up: true,
+                            initiative,
+                            flop_checked: false,
+                        }),
                         mushroom_sb: mushroom,
                     })
                 },

@@ -53,6 +53,8 @@ pub struct Spot {
 pub struct Chance {
     pub seat: u8,
     pub spot: Spot,
+    /// Opponents at the opening opportunity, including any who fold later.
+    pub opponents: usize,
     pub bet: Option<usize>,
     /// Index of the action in the history.
     pub index: usize,
@@ -130,6 +132,7 @@ pub fn chances(history: &[PublicAction], dealt: usize, blinds: (u32, u32)) -> Ve
                 let live = dealt.saturating_sub(folded.len());
                 out.push(Chance {
                     seat: a.seat,
+                    opponents: live.saturating_sub(1),
                     spot: Spot {
                         street,
                         initiative: previous_aggressor == Some(a.seat),
@@ -200,6 +203,37 @@ pub fn capped(reads: &OpeningReads) -> OpeningReads {
         cap(cell, SPOT_CHANCES);
     }
     out
+}
+
+/// The ordinary pot-sized (or larger) opening bet facing Shark now.
+/// Shoves have their own population and tabled-hand model.
+pub(super) fn large_open(ctx: &super::DecisionContext<'_>, wager: &PublicAction) -> bool {
+    ctx.persona == super::BotPersona::Shark
+        && ctx.last_aggressor_seat == Some(wager.seat)
+        && matches!(ctx.street, Street::Flop | Street::Turn)
+        && wager.street == ctx.street
+        && wager.increased_bet
+        && wager.to_call_before == 0
+        && wager.amount >= wager.pot_before
+        && f64::from(wager.amount) >= super::commitment::START_BB * f64::from(ctx.big_blind.max(1))
+        && !matches!(wager.action, PlayerAction::AllIn)
+}
+
+/// Prior for a large opening bet into a field. Approximate the heads-up
+/// percentile against the strongest of n independent opponents. Ease in
+/// only with repeated openings by this player at this size. The observed
+/// frequency floor in `keep` still applies, so frequent bets can stay wide.
+pub(super) fn field_prior(reads: &OpeningReads, chance: &Chance, prior: f64) -> f64 {
+    let spot = chance.spot;
+    if !spot.multiway || spot.street > 1 || chance.opponents < 2 {
+        return prior;
+    }
+    let Some(size) = chance.bet else { return prior };
+    let cell = reads[spot.street][usize::from(spot.initiative)][1];
+    let repeats = cell.bets[size.min(2)].min(cell.chances).saturating_sub(1);
+    let evidence = f64::from(repeats);
+    let field = 1.0 - (1.0 - prior).powf(1.0 / chance.opponents as f64);
+    prior + (field - prior) * evidence / (evidence + PRIOR_CHANCES)
 }
 
 /// Share of the range a bet of size class `size` in `spot` keeps for this

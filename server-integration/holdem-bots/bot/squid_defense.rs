@@ -371,6 +371,19 @@ pub(super) fn call_quote(ctx: &DecisionContext<'_>, call: u32) -> Option<CallQuo
     } else {
         0.0
     };
+    // A high share of tokens does not imply that calling this player's
+    // large bets gains their full showdown value. Where the bots have
+    // repeatedly paid this line off, retain the corresponding part of the
+    // future-betting discount and margin. The prize itself is unchanged.
+    let contest = if ctx.persona == BotPersona::Shark
+        && matches!(ctx.street, Street::Flop | Street::Turn)
+        && f64::from(call) >= commitment::START_BB * f64::from(ctx.big_blind.max(1))
+        && ctx.line_pressure.is_finite()
+    {
+        contest * (1.0 + ctx.line_pressure.clamp(-1.0, 0.0))
+    } else {
+        contest
+    };
     let realised = if closed {
         1.0
     } else {
@@ -824,7 +837,12 @@ fn line_weights(
                 .iter()
                 .find(|c| c.index == index && c.seat == seat)
                 .map_or(authored, |c| {
-                    opening_read::keep(&read.opening, c.spot, size, authored, pressure)
+                    let prior = if opening_read::large_open(ctx, a) && Some(index) == last_wager {
+                        opening_read::field_prior(&read.opening, c, authored)
+                    } else {
+                        authored
+                    };
+                    opening_read::keep(&read.opening, c.spot, size, prior, pressure)
                 })
                 .clamp(KEEP_BOUNDS.0, KEEP_BOUNDS.1)
         } else {
@@ -847,7 +865,12 @@ fn line_weights(
         if a.street == Street::Turn {
             board.river = None;
         }
-        keep_strongest(combos, &mut weights, &board, keep);
+        let residual = if is_aggressor && Some(index) == last_wager {
+            all_in::bet_residual(ctx, a)
+        } else {
+            1.0
+        };
+        all_in::apply_strength_evidence(combos, &mut weights, &board, keep, false, residual);
     }
     let total: f64 = weights.iter().sum();
     if ctx.street != Street::Preflop && total > 0.0 {
@@ -865,6 +888,116 @@ mod tests {
     use super::*;
     use crate::bot::shark::tests::opening;
     use engine::card::parse_card;
+
+    #[test]
+    fn full_token_contest_still_respects_a_paid_off_turn_barrel() {
+        use crate::bot::preflop_blueprint::snapshot_with;
+        use engine::{GameHand, PlayerId, PokerRng};
+        use PlayerAction::{Call, Check, Fold, Raise};
+        // Nine limpers, seven calls on the flop. Six folds after the pot-sized
+        // turn bet. Only the deciding hand and the first four cards are inputs.
+        static BOARD: BoardCards = BoardCards {
+            flop: Some([
+                Card::new(Rank::Seven, Suit::Clubs),
+                Card::new(Rank::Five, Suit::Spades),
+                Card::new(Rank::Jack, Suit::Diamonds),
+            ]),
+            turn: Some(Card::new(Rank::Ten, Suit::Diamonds)),
+            river: None,
+        };
+        let mut game = GameHand::new_with_rng(
+            (0..9)
+                .map(|s| {
+                    (
+                        PlayerId(u64::from(s) + 1),
+                        Chips(if s == 7 { 760_000 } else { 2_000_000 }),
+                        s,
+                    )
+                })
+                .collect(),
+            4,
+            Chips(4_000),
+            Chips(2_000),
+            PokerRng::from_seed_bytes([7; 32]),
+        )
+        .with_forced_straddle(Chips(8_000));
+        game.start().unwrap();
+        for (action, count) in [
+            (Call, 8),
+            (Check, 5),
+            (
+                Raise {
+                    amount: Chips(48_000),
+                },
+                1,
+            ),
+            (Call, 7),
+            (Fold, 1),
+            (Check, 3),
+            (
+                Raise {
+                    amount: Chips(456_000),
+                },
+                1,
+            ),
+            (Fold, 6),
+        ] {
+            for _ in 0..count {
+                game.apply_action(game.current_actor().unwrap(), action.clone())
+                    .unwrap();
+            }
+        }
+        let mut stats = OpponentStats {
+            hands: 400,
+            vpip_hands: 320,
+            aggressive_actions: 80,
+            postflop_actions: 400,
+            ..Default::default()
+        };
+        stats.opening_bets[1][1][1] = opening_read::OpeningBets {
+            chances: 32,
+            bets: [2, 4, 10],
+        };
+        let reads = std::collections::HashMap::from([(0, stats)]);
+        let model = OpponentModel::new(&reads);
+        let decide = |hole: [&str; 2], pressure| {
+            snapshot_with(
+                &game,
+                |_| {},
+                |ctx| {
+                    assert_eq!(
+                        (ctx.seat, ctx.pot.0, ctx.stack_chips),
+                        (7, 912_000, 704_000)
+                    );
+                    ctx.big_blind = 4_000;
+                    ctx.stack_bb = 176;
+                    ctx.has_straddle = true;
+                    ctx.plain_cash = false;
+                    ctx.position = ctx.table.position_of(ctx.seat).unwrap();
+                    ctx.board = &BOARD;
+                    ctx.hole =
+                        HoleCards::new(parse_card(hole[0]).unwrap(), parse_card(hole[1]).unwrap());
+                    ctx.last_aggressor_seat = Some(0);
+                    ctx.flop_aggressor_seat = Some(0);
+                    ctx.line_pressure = pressure;
+                    ctx.squid_defense = SquidDefense {
+                        history: ctx.public_history.map(<[_]>::to_vec),
+                        small_blind: 2_000,
+                        contest: 1.0,
+                        bonus: 378_281.25,
+                        reads: vec![SquidRead::observed(0, &reads[&0])],
+                    };
+                    let chances =
+                        opening_read::chances(ctx.public_history.unwrap(), 9, (2_000, 4_000));
+                    assert_eq!(chances.last().unwrap().opponents, 7);
+                    table_decision(ctx, Some(&model)).0
+                },
+            )
+        };
+        assert_eq!(decide(["Js", "2c"], -0.64), Fold);
+        assert_ne!(decide(["Js", "2c"], 0.5), Fold);
+        assert_ne!(decide(["8s", "9h"], -0.64), Fold);
+    }
 
     #[test]
     fn both_range_models_reuse_the_recorded_half_pot_frequency() {

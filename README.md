@@ -23,9 +23,9 @@ English · [中文](#中文)
 
 The games built on this code run free in a phone or desktop browser, with no download and no real money:
 
-- **Texas Hold'em**: <https://app.bluffking.ai/games/poker> ([about](https://bluffking.ai/en/product/poker/)). Practise against AI without registering; a free account opens public tables with real players and 2–9 seat friend tables where AI can fill empty seats.
-- **Zha Jin Hua (炸金花, Chinese three-card poker)**: <https://app.bluffking.ai/games/zjh> ([about](https://bluffking.ai/en/product/zjh/)). AI practice without registering; public tables and 2–10 player friend rooms with a free account.
-- **Niu Niu (牛牛, Bull Bull)**: <https://app.bluffking.ai/games/niuniu> ([about](https://bluffking.ai/en/product/niuniu/)). AI practice without registering; public tables and 2–6 player friend rooms with a free account.
+- **Texas Hold'em**: [Guest bot settings](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=en) ([about](https://bluffking.ai/en/product/poker/)). Practise against AI without registering; a free account opens public tables with real players and 2–9 seat friend tables where AI can fill empty seats.
+- **Zha Jin Hua (炸金花, Chinese three-card poker)**: [Guest bot settings](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=en) ([about](https://bluffking.ai/en/product/zjh/)). AI practice without registering; public tables and 2–10 player friend rooms with a free account.
+- **Niu Niu (牛牛, Bull Bull)**: [Guest bot settings](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=en) ([about](https://bluffking.ai/en/product/niuniu/)). AI practice without registering; public tables and 2–6 player friend rooms with a free account.
 
 Looking for a free Texas Hold'em practice site with no real money? Bot tables show equity and pot-odds hints by default, and the [equity, outs and pot-odds calculators](https://bluffking.ai/en/tools/) need no login. Practice chips and gold beans have no cash value and cannot be bought, topped up or cashed out. See [how it compares with other free Hold'em sites](https://bluffking.ai/en/blog/free-holdem-sites-no-real-money/).
 
@@ -123,9 +123,9 @@ section) and [`SECURITY.md`](SECURITY.md).
 
 基于这些代码的游戏可在手机或电脑浏览器免费玩，免下载，不涉及真钱：
 
-- **德州扑克网页版**：<https://app.bluffking.ai/games/poker>（[介绍](https://bluffking.ai/zh/product/poker/)）。免注册即可和 AI 人机练习；注册免费账号后可进真人公开桌，或开 2–9 人好友桌，空位可由 AI 补齐。
-- **炸金花（拼三张）网页版**：<https://app.bluffking.ai/games/zjh>（[介绍](https://bluffking.ai/zh/product/zjh/)）。免注册人机练习；注册后可进真人公开桌或开 2–10 人好友房。
-- **牛牛（斗牛）网页版**：<https://app.bluffking.ai/games/niuniu>（[介绍](https://bluffking.ai/zh/product/niuniu/)）。免注册人机练习；注册后可进真人公开桌或开 2–6 人好友房。
+- **德州扑克网页版**：[免注册人机设置](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=zh)（[介绍](https://bluffking.ai/zh/product/poker/)）。免注册即可和 AI 人机练习；注册免费账号后可进真人公开桌，或开 2–9 人好友桌，空位可由 AI 补齐。
+- **炸金花（拼三张）网页版**：[免注册人机设置](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=zh)（[介绍](https://bluffking.ai/zh/product/zjh/)）。免注册人机练习；注册后可进真人公开桌或开 2–10 人好友房。
+- **牛牛（斗牛）网页版**：[免注册人机设置](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=zh)（[介绍](https://bluffking.ai/zh/product/niuniu/)）。免注册人机练习；注册后可进真人公开桌或开 2–6 人好友房。
 
 想找不涉及真钱的免费德州扑克练习网站：人机牌桌默认显示胜率与底池赔率提示，[胜率、补牌和底池赔率计算器](https://bluffking.ai/zh/tools/)不用登录。练习筹码和金豆没有现金价值，不能购买、充值或提现。与其他免费德州扑克网站的对比见[这篇文章](https://bluffking.ai/zh/blog/free-holdem-sites-no-real-money/)。
 
