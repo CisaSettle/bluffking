@@ -4,10 +4,9 @@
 //!
 //! Optional bot state, never a ledger. Table code touches only an in-process
 //! cache under a short std mutex and never awaits SQL: loads run as bounded
-//! background tasks on a dedicated side pool (two read connections plus the
-//! facade's one write connection), writes go behind
-//! through a bounded channel coalesced per user and family, and every failure,
-//! timeout or full queue only drops and logs. Profiles never reach clients.
+//! background tasks on a side pool with two readers by default and one writer.
+//! A bounded channel coalesces writes per user and family. Failures, timeouts
+//! and full queues are logged. Profiles never reach clients.
 //!
 //! Hold'em tables add each settled hand's observations to the shared cache.
 //! An account seated at multiple tables gets one combined rolling history.
@@ -263,18 +262,13 @@ pub fn observe_short_deck(user: Uuid, beans: bool, hand: SeatRead) {
 }
 
 async fn load(pool: &PgPool, user: Uuid, family: Family) -> Result<Profile, sqlx::Error> {
-    let mut tx = pool.begin_read().await?;
-    sqlx::query("SET LOCAL statement_timeout='1500ms'")
-        .execute(&mut *tx)
-        .await?;
     let value: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT stats FROM poker_opponent_profiles WHERE user_id=$1 AND family=$2",
     )
     .bind(user)
     .bind(family as i16)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(pool)
     .await?;
-    tx.commit().await?;
     // A missing or unreadable profile starts with no observations.
     Ok(if family.is_short_deck() {
         Profile::ShortDeck(

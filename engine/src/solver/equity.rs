@@ -8,8 +8,10 @@
 //! the same `EquityResult` byte-for-byte (ADR-043 §6).
 
 use crate::card::{Card, Rank, Suit};
-use crate::eval::{board_eval, rank_with_board};
+use crate::eval::{board_eval, rank_with_board, BoardEval, HandRank};
 use crate::hand::{BoardCards, HoleCards};
+
+mod mc_rank;
 
 use super::{
     DEFAULT_MC_TRIALS, EARLY_STOP_CHECK_EVERY, EARLY_STOP_HALF_WIDTH, EARLY_STOP_MIN_TRIALS,
@@ -146,16 +148,57 @@ impl EquityResult {
 ///   `EquityResult { 0, 0 }` (caller treats as invalid / `ContextNotFound`).
 /// - `opponents` clamped to ≤ 5 (max 6-max minus hero).
 pub fn equity(input: EquityInput) -> EquityResult {
-    // Specialize before the MC loop: earlier streets must not pay for a
-    // per-trial cache branch when their board changes on every draw.
-    if input.board.count() == 5 {
-        equity_impl::<true>(input)
-    } else {
-        equity_impl::<false>(input)
+    estimate::<BoardEval>(input)
+}
+
+// Static dispatch keeps both evaluators on exactly the same trial stream.
+// Only the coach's random-opponent simulation opts into mc_rank::Board.
+trait SimulationBoard: Copy {
+    fn from_board(board: &BoardCards) -> Self;
+    fn rank(self, hole: &HoleCards) -> HandRank;
+}
+
+impl SimulationBoard for BoardEval {
+    #[inline]
+    fn from_board(board: &BoardCards) -> Self {
+        board_eval(board)
+    }
+
+    #[inline]
+    fn rank(self, hole: &HoleCards) -> HandRank {
+        rank_with_board(&self, hole)
     }
 }
 
-fn equity_impl<const CACHE_RIVER: bool>(input: EquityInput) -> EquityResult {
+fn estimate<B: SimulationBoard>(input: EquityInput) -> EquityResult {
+    // Specialize before the MC loop so preflop draws pay no cache overhead.
+    match input.board.count() {
+        5 => equity_impl::<B, true, false>(input),
+        3 | 4 if matches!(&input.opponents, OpponentSpec::Random(_)) => {
+            equity_impl::<B, false, true>(input)
+        }
+        _ => equity_impl::<B, false, false>(input),
+    }
+}
+
+const CARD_PAIRS: usize = 52 * 51 / 2;
+
+#[inline]
+fn card_index(card: Card) -> usize {
+    card.suit as usize * 13 + card.rank as usize
+}
+
+/// Dense index for an unordered pair of distinct cards.
+#[inline]
+fn pair_index(first: Card, second: Card) -> usize {
+    let (a, b) = (card_index(first), card_index(second));
+    let (lo, hi) = (a.min(b), a.max(b));
+    hi * (hi - 1) / 2 + lo
+}
+
+fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: bool>(
+    input: EquityInput,
+) -> EquityResult {
     // Defensive: validate cards are unique.
     let board_cards = input.board.all_cards();
     if board_cards.len() > 5 {
@@ -345,12 +388,19 @@ fn equity_impl<const CACHE_RIVER: bool>(input: EquityInput) -> EquityResult {
         // trials there are only C(45, 2) possible random opponent holdings.
         // Memoize their ranks within THIS estimate, keeping all draws, trial
         // counts and early-stop decisions unchanged. No cross-hand cache or
-        // retained private cards. Earlier streets keep the allocation-free path.
+        // retained private cards.
         let mut river = (CACHE_RIVER && missing == 0).then(|| {
-            let be = board_eval(&base_board);
-            let hero_rank = rank_with_board(&be, &input.hero);
-            (be, hero_rank, vec![None; 52 * 51 / 2])
+            let be = B::from_board(&base_board);
+            let hero_rank = be.rank(&input.hero);
+            (be, hero_rank, vec![None; CARD_PAIRS])
         });
+
+        // With hero and the board fixed for one estimate, only C(47, 2)
+        // flop runouts or 46 turn runouts can occur. The final board bitset
+        // and hero rank are independent of the order of the two drawn cards.
+        // Opponent holdings and their ranks still come from each trial.
+        let mut runouts =
+            CACHE_RUNOUT.then(|| vec![None; if missing == 1 { 52 } else { CARD_PAIRS }]);
 
         // ADR-082 coach early-stop policy. `None` ⇒ run all `trials`, byte-identical
         // to pre-ADR-082. `Some(..)` ⇒ after `min_trials` (clamped to `trials` so a
@@ -369,30 +419,35 @@ fn equity_impl<const CACHE_RIVER: bool>(input: EquityInput) -> EquityResult {
         for _ in 0..trials {
             draw_prefix(&mut scratch, draw_len, &mut rng);
 
-            // BoardCards is a small fixed-size struct (no heap), so this clone is
-            // a cheap stack copy — not an allocation.
-            let mut sim_board = base_board.clone();
-            let mut cursor = 0usize;
-            fill_board(&mut sim_board, &mut scratch, &mut cursor);
-
             // Inline showdown: pre-convert the board ONCE, rank hero, then
             // compare each opponent with an early-out on the first hand that
             // beats hero. Mirrors `hero_outcome` exactly (loss if any opp
             // outranks hero; win if none tie; tie otherwise) but avoids
             // building+sorting a per-trial Vec and re-converting the board per
-            // player (`board_eval` + `rank_with_board` are allocation-free).
-            let (be, hero_rank) = river
-                .as_ref()
-                .map(|(be, hero_rank, _)| (*be, *hero_rank))
-                .unwrap_or_else(|| {
-                    let be = board_eval(&sim_board);
-                    (be, rank_with_board(&be, &input.hero))
-                });
+            // player.
+            let evaluate_runout = || {
+                let mut sim_board = base_board.clone();
+                fill_board_from_runout(&mut sim_board, &scratch);
+                let be = B::from_board(&sim_board);
+                (be, be.rank(&input.hero))
+            };
+            let (be, hero_rank) = if let Some((be, rank, _)) = &river {
+                (*be, *rank)
+            } else if let Some(cache) = &mut runouts {
+                let key = if missing == 1 {
+                    card_index(scratch[0])
+                } else {
+                    pair_index(scratch[0], scratch[1])
+                };
+                *cache[key].get_or_insert_with(evaluate_runout)
+            } else {
+                evaluate_runout()
+            };
             let mut tied: u32 = 0;
             let mut hero_lost = false;
             if let Some(opps) = known_opps {
                 for opp in opps.iter() {
-                    let r = rank_with_board(&be, opp);
+                    let r = be.rank(opp);
                     if r > hero_rank {
                         hero_lost = true;
                         break;
@@ -401,20 +456,16 @@ fn equity_impl<const CACHE_RIVER: bool>(input: EquityInput) -> EquityResult {
                     }
                 }
             } else {
-                let opp_cards = &scratch[cursor..cursor + opp_draw_cards];
+                let opp_cards = &scratch[missing..draw_len];
                 let mut i = 0;
                 while i < opp_cards.len() {
                     let opp = HoleCards::new(opp_cards[i], opp_cards[i + 1]);
                     i += 2;
                     let r = if let Some((_, _, ranks)) = river.as_mut() {
-                        let a = opp.card1.suit as usize * 13 + opp.card1.rank as usize;
-                        let b = opp.card2.suit as usize * 13 + opp.card2.rank as usize;
-                        // Dense index for an unordered pair of distinct cards.
-                        let (lo, hi) = (a.min(b), a.max(b));
-                        *ranks[hi * (hi - 1) / 2 + lo]
-                            .get_or_insert_with(|| rank_with_board(&be, &opp))
+                        *ranks[pair_index(opp.card1, opp.card2)]
+                            .get_or_insert_with(|| be.rank(&opp))
                     } else {
-                        rank_with_board(&be, &opp)
+                        be.rank(&opp)
                     };
                     if r > hero_rank {
                         hero_lost = true;
@@ -502,7 +553,7 @@ pub fn equity_vs_random(
     opp_count: u8,
     seed: u64,
 ) -> EquityResult {
-    equity(EquityInput {
+    estimate::<mc_rank::Board>(EquityInput {
         hero,
         board,
         opponents: OpponentSpec::Random(opp_count),
@@ -802,5 +853,129 @@ fn fill_board_from_runout(board: &mut BoardCards, runout: &[Card]) {
     }
     if board.river.is_none() {
         board.river = Some(runout[cursor]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runout_keys_cover_every_unordered_pair_once() {
+        let deck = deck_minus(&[]);
+        let mut seen = [false; CARD_PAIRS];
+        for (i, &a) in deck.iter().enumerate() {
+            for &b in &deck[..i] {
+                let key = pair_index(a, b);
+                assert_eq!(key, pair_index(b, a));
+                assert!(!seen[key]);
+                seen[key] = true;
+            }
+        }
+        assert!(seen.into_iter().all(|used| used));
+    }
+
+    fn random_spot(turn: Option<Card>, opponents: u8, seed: u64) -> EquityInput {
+        EquityInput {
+            hero: HoleCards::new(
+                Card::new(Rank::Ace, Suit::Clubs),
+                Card::new(Rank::Two, Suit::Clubs),
+            ),
+            board: BoardCards {
+                flop: Some([
+                    Card::new(Rank::Three, Suit::Clubs),
+                    Card::new(Rank::Four, Suit::Spades),
+                    Card::new(Rank::Five, Suit::Clubs),
+                ]),
+                turn,
+                river: None,
+            },
+            opponents: OpponentSpec::Random(opponents),
+            trials: DEFAULT_MC_TRIALS,
+            seed,
+            early_stop: None,
+        }
+    }
+
+    #[test]
+    fn flop_and_turn_cache_match_uncached_draws() {
+        let coach = EarlyStop {
+            min_trials: EARLY_STOP_MIN_TRIALS,
+            half_width: EARLY_STOP_HALF_WIDTH,
+        };
+        for turn in [None, Some(Card::new(Rank::Five, Suit::Hearts))] {
+            for (opponents, seed) in [(1, 0), (3, 0x1234_5678), (5, u64::MAX)] {
+                for (trials, early_stop) in [
+                    (1, None),
+                    (731, Some(coach)),
+                    (DEFAULT_MC_TRIALS, None),
+                    (DEFAULT_MC_TRIALS, Some(coach)),
+                ] {
+                    let input = EquityInput {
+                        trials,
+                        early_stop,
+                        ..random_spot(turn, opponents, seed)
+                    };
+                    let original = equity_impl::<BoardEval, false, false>(input.clone());
+                    assert_eq!(equity(input.clone()), original, "{input:?}");
+                    assert_eq!(
+                        estimate::<mc_rank::Board>(input.clone()),
+                        original,
+                        "{input:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn flop_and_turn_cache_stop_at_the_same_sample_prefix() {
+        for turn in [None, Some(Card::new(Rank::Six, Suit::Hearts))] {
+            let mut input = random_spot(turn, 5, 42);
+            // A deliberately loose bound forces the first eligible check.
+            input.early_stop = Some(EarlyStop {
+                min_trials: EARLY_STOP_CHECK_EVERY + 1,
+                half_width: 0.1,
+            });
+            let cached = estimate::<mc_rank::Board>(input.clone());
+            assert_eq!(
+                cached,
+                equity_impl::<BoardEval, false, false>(input.clone())
+            );
+            input.early_stop = None;
+            input.trials = EARLY_STOP_CHECK_EVERY * 2;
+            assert_eq!(cached, equity_impl::<BoardEval, false, false>(input));
+        }
+    }
+
+    #[test]
+    fn coach_and_canonical_equity_agree_on_all_streets() {
+        let flop = random_spot(None, 1, 0).board;
+        let turn = BoardCards {
+            turn: Some(Card::new(Rank::Six, Suit::Hearts)),
+            ..flop.clone()
+        };
+        let river = BoardCards {
+            river: Some(Card::new(Rank::Seven, Suit::Diamonds)),
+            ..turn.clone()
+        };
+        for board in [BoardCards::empty(), flop, turn, river] {
+            for (opponents, seed) in [(1, 0), (5, u64::MAX), (8, 0x73af)] {
+                let input = EquityInput {
+                    board: board.clone(),
+                    early_stop: Some(EarlyStop {
+                        min_trials: EARLY_STOP_MIN_TRIALS,
+                        half_width: EARLY_STOP_HALF_WIDTH,
+                    }),
+                    ..random_spot(None, opponents, seed)
+                };
+                let result = equity_vs_random(input.hero, board.clone(), opponents, seed);
+                assert_eq!(
+                    result,
+                    equity_impl::<BoardEval, false, false>(input),
+                    "{board:?} {seed}"
+                );
+            }
+        }
     }
 }
