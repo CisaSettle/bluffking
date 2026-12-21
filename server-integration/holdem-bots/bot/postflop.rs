@@ -316,12 +316,7 @@ pub fn reach_weight(role: ReachRole, class: (Rank, Rank, bool)) -> f64 {
             call_pct,
         } => {
             let three_bet = class_mix_in_order(three_bet_order(), class, three_bet_pct);
-            let call = range_mix_in_order_residual(
-                call_order(),
-                class_sample_hole(class),
-                call_pct,
-                |cl| 1.0 - class_mix_in_order(three_bet_order(), cl, three_bet_pct),
-            );
+            let call = facing_open_call_mix(class_sample_hole(class), three_bet_pct, call_pct);
             (1.0 - three_bet) * call
         }
         ReachRole::Uniform => 1.0,

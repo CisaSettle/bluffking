@@ -262,30 +262,51 @@ pub(super) fn class_place(order: &PriorityOrder, class: (Rank, Rank, bool)) -> f
     (f64::from(order.prior_combos[rank]) + f64::from(class_combos(order[rank])) / 2.0) / 1_326.0
 }
 
-/// [`range_mix_in_order`] where each class only brings `residual(class)` of
-/// its combos (the probability mass not already consumed by an earlier
-/// decision). Returns the conditional probability of selecting `hole` given
-/// that earlier decision did not fire, so the aggregate frequency over all
-/// 1,326 combos is exactly `pct`.
-pub(super) fn range_mix_in_order_residual(
-    order: &PriorityOrder,
-    hole: HoleCards,
-    pct: f64,
-    residual: impl Fn((Rank, Rank, bool)) -> f64,
-) -> f64 {
+/// In call order, count only combinations that did not already 3-bet.
+/// For a fixed 3-bet width all 1,326 holdings use the same prefix sums.
+/// Retain just the last width on this thread, without a seat or hand key.
+struct CallPrefixes {
+    three_bet_pct: f64,
+    through: usize,
+    prior: [f64; 169],
+}
+
+thread_local! {
+    static CALL_PREFIXES: std::cell::RefCell<CallPrefixes> = const {
+        std::cell::RefCell::new(CallPrefixes {
+            three_bet_pct: 0.0,
+            through: 0,
+            prior: [0.0; 169],
+        })
+    };
+}
+
+/// Conditional call probability after the 3-bet decision. Count the remaining
+/// combos in their original order so even a mixed boundary is unchanged.
+pub(super) fn facing_open_call_mix(hole: HoleCards, three_bet_pct: f64, call_pct: f64) -> f64 {
+    let order = call_order();
+    let residual =
+        |class| (1.0 - class_mix_in_order(three_bet_order(), class, three_bet_pct)).clamp(0.0, 1.0);
     let target = hand_class(hole);
-    let own_residual = residual(target).clamp(0.0, 1.0);
+    let own_residual = residual(target);
     if own_residual <= 0.0 {
         return 0.0;
     }
     let rank = order.position(target);
-    let prior_combos: f64 = order[..rank]
-        .iter()
-        .copied()
-        .map(|c| class_combos(c) as f64 * residual(c).clamp(0.0, 1.0))
-        .sum();
-    let current_combos = class_combos(order[rank]) as f64 * own_residual;
-    let target_combos = 1_326.0 * pct.clamp(0.0, 100.0) / 100.0;
+    let prior_combos = CALL_PREFIXES.with_borrow_mut(|memo| {
+        if memo.three_bet_pct.to_bits() != three_bet_pct.to_bits() {
+            memo.three_bet_pct = three_bet_pct;
+            memo.through = 0;
+        }
+        for i in memo.through..rank {
+            let class = order[i];
+            memo.prior[i + 1] = memo.prior[i] + f64::from(class_combos(class)) * residual(class);
+        }
+        memo.through = memo.through.max(rank);
+        memo.prior[rank]
+    });
+    let current_combos = f64::from(class_combos(order[rank])) * own_residual;
+    let target_combos = 1_326.0 * call_pct.clamp(0.0, 100.0) / 100.0;
     ((target_combos - prior_combos) / current_combos).clamp(0.0, 1.0)
 }
 
@@ -455,4 +476,38 @@ pub(super) fn preflop_hand_strength(hole: HoleCards, pos: Position) -> PreflopSt
 
     // Weak by default.
     PreflopStrength::Weak
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conditional_calls_match_a_fresh_sum_at_every_boundary_and_width_change() {
+        let order = call_order();
+        for width in [0.0_f64, 7.375, 7.375_f64.next_up(), 15.0, 100.0, 5.75, 0.0] {
+            let mass = |class| {
+                f64::from(class_combos(class))
+                    * (1.0 - class_mix_in_order(three_bet_order(), class, width))
+            };
+            // Walk in both directions and revisit early entries after the
+            // previous width has already populated the entire table.
+            for i in (0..order.len()).step_by(7).chain((0..order.len()).rev()) {
+                let class = order[i];
+                let hole = class_sample_hole(class);
+                let prior: f64 = order[..i].iter().copied().map(mass).sum();
+                let current = mass(class);
+                let boundary = 100.0 * (prior + 0.5 * current) / 1326.0;
+                for pct in [0.0, 11.125, boundary, 100.0] {
+                    let expected = if current == 0.0 {
+                        0.0
+                    } else {
+                        ((1326.0 * pct / 100.0 - prior) / current).clamp(0.0, 1.0)
+                    };
+                    let actual = facing_open_call_mix(hole, width, pct);
+                    assert_eq!(actual.to_bits(), expected.to_bits(), "{width} {pct} {i}");
+                }
+            }
+        }
+    }
 }

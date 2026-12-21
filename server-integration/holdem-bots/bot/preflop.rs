@@ -548,9 +548,7 @@ pub(super) fn decide_facing_open(ctx: &mut DecisionContext<'_>) -> PlayerAction 
     // The flat budget counts only the probability mass that can still reach
     // a call: a class that 3-bets with probability p contributes (1 − p) of
     // its combos, so the aggregate call frequency equals `call_pct` exactly.
-    let call_mix = range_mix_in_order_residual(call_order(), ctx.hole, call_pct, |class| {
-        1.0 - class_mix_in_order(three_bet_order(), class, three_bet_pct)
-    });
+    let call_mix = facing_open_call_mix(ctx.hole, three_bet_pct, call_pct);
     if call_mix >= 1.0 || (call_mix > 0.0 && ctx.rng.gen_bool(call_mix)) {
         // Price guard: a flat is a standard-sized spot. Against an oversized
         // open (worse than ~40% pot odds) the flat range collapses to a fold;

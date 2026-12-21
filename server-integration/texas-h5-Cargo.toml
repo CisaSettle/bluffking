@@ -41,6 +41,12 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# The turn worker has a 400 ms deadline even in debug tests. Compile the
+# solver's inner loops with optimization so a concurrent test run can reach
+# its usual convergence check within the same budget.
+[profile.dev.package.postflop-solver]
+opt-level = 2
+
 [profile.release]
 opt-level = 3
 # Overflow checks in release (U10, dual-AI OSS review): chip arithmetic
