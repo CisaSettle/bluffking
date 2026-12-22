@@ -37,6 +37,7 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use futures::SinkExt;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1085,6 +1086,16 @@ async fn deliver_holes(mut socket: WebSocket, state: WorkerState) {
                 Ok(Some(Ok(Message::Text(_)))) => None,
                 Ok(Some(Err(_))) => break,
                 _ if expired(deadline) => break,
+                Ok(Some(Ok(Message::Close(_)))) => {
+                    // Reading Close queues the peer's reply. Sending another
+                    // Close instead would fail and drop the queued response.
+                    let _ = tokio::time::timeout(
+                        crate::ws::WS_PRIORITY_TERMINATION_FLUSH_GRACE,
+                        socket.flush(),
+                    )
+                    .await;
+                    return;
+                }
                 Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
                 _ => break,
             },
