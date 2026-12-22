@@ -11,6 +11,7 @@ use crate::card::{Card, Rank, Suit};
 use crate::eval::{board_eval, rank_with_board, BoardEval, HandRank};
 use crate::hand::{BoardCards, HoleCards};
 
+mod five;
 mod mc_rank;
 
 use super::{
@@ -154,6 +155,8 @@ pub fn equity(input: EquityInput) -> EquityResult {
 // Static dispatch keeps both evaluators on exactly the same trial stream.
 // Only the coach's random-opponent simulation opts into mc_rank::Board.
 trait SimulationBoard: Copy {
+    const PACKED_FIVE: bool = false;
+
     fn from_board(board: &BoardCards) -> Self;
     fn rank(self, hole: &HoleCards) -> HandRank;
 }
@@ -288,7 +291,7 @@ fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: 
         }
     }
 
-    // MC loop. Two paths:
+    // MC sampling by opponent type:
     //  * Range (M1 weighted villain): sampled villain + a partial draw that
     //    skips the villain's cards (every spot with a villain position).
     //  * Random / Known-preflop (the HOT coach + live-snapshot path): reuse ONE
@@ -297,19 +300,14 @@ fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: 
     //    time was per-trial deck CHURN (a 48-card clone + full 50-swap shuffle
     //    when only ~7 cards are needed) and the showdown Vec-build+sort — NOT
     //    hand evaluation. This path removes both.
-    let mut wins: u32 = 0;
-    let mut ties: u32 = 0;
-    // Combined pot share accumulated in SHARE_SCALE units (win → SHARE_SCALE,
-    // N-way chop → SHARE_SCALE/N). Kept separate from `ties` so multi-way chops
-    // contribute their true 1/N share, not a flat 0.5.
-    let mut share_sum: u64 = 0;
     let missing = 5usize.saturating_sub(board_cards.len());
-    // Trials actually run. Stays `trials` for the Range branch (never early-stops,
-    // ADR-082 §2); the Random/Known-preflop branch overwrites it with the `t` at
-    // the early-stop break (or `trials` when the loop ran to completion).
-    let mut trials_run = trials;
-
     if let Some(pool) = range_pool.as_ref() {
+        let mut wins: u32 = 0;
+        let mut ties: u32 = 0;
+        // Combined pot share accumulated in SHARE_SCALE units (win → SHARE_SCALE,
+        // N-way chop → SHARE_SCALE/N). Kept separate from `ties` so multi-way chops
+        // contribute their true 1/N share, not a flat 0.5.
+        let mut share_sum: u64 = 0;
         // M1 §1a weighted single villain: sample a villain combo by weight, then
         // deal the missing board cards from the hero/board-free deck, SKIPPING the
         // sampled villain's two cards so a board card can never collide with it.
@@ -365,6 +363,15 @@ fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: 
             ties += tie as u32;
             share_sum += share;
         }
+        EquityResult::from_counts(wins as u64, ties as u64, share_sum, trials as u64)
+    } else if B::PACKED_FIVE
+        && n_opp == MAX_OPP as u8
+        && matches!(input.opponents, OpponentSpec::Random(_))
+        && matches!(missing, 0..=2 | 5)
+    {
+        // Only the coach uses the packed five-opponent showdown. Keep the
+        // canonical evaluator as an independent same-seed reference.
+        five::estimate(&input, &remaining_deck, trials, missing)
     } else {
         // `Known` opponents reaching the MC loop are PREFLOP only (postflop
         // Known took the exact-enumeration path above), so their holdings are
@@ -402,21 +409,7 @@ fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: 
         let mut runouts =
             CACHE_RUNOUT.then(|| vec![None; if missing == 1 { 52 } else { CARD_PAIRS }]);
 
-        // ADR-082 coach early-stop policy. `None` ⇒ run all `trials`, byte-identical
-        // to pre-ADR-082. `Some(..)` ⇒ after `min_trials` (clamped to `trials` so a
-        // degenerate `trials < min_trials` can never under-run), re-evaluate the
-        // Wilson 95% CI half-width every `EARLY_STOP_CHECK_EVERY` trials and break
-        // once it drops below the policy's `half_width`. The check reads ONLY the
-        // accumulated counters (`share_sum`, the trial index) + `sqrt` — it NEVER
-        // touches `rng`, so the sample prefix (and therefore the stop index `t*`)
-        // is a deterministic function of `(prefix, min_trials, half_width, K)`.
-        let early_stop = input.early_stop;
-        let es_min_trials = early_stop.map(|e| e.min_trials.min(trials));
-
-        // Trials completed so far (1-based after the body). `trials_run`
-        // captures the actual count at break / completion for `from_counts`.
-        let mut completed: u32 = 0;
-        for _ in 0..trials {
+        simulate(trials, input.early_stop, || {
             draw_prefix(&mut scratch, draw_len, &mut rng);
 
             // Inline showdown: pre-convert the board ONCE, rank hero, then
@@ -476,37 +469,51 @@ fn equity_impl<B: SimulationBoard, const CACHE_RIVER: bool, const CACHE_RUNOUT: 
                 }
             }
 
-            if hero_lost {
-                // loss — contributes to neither wins, ties, nor pot share
-            } else if tied == 0 {
+            (!hero_lost).then_some(tied)
+        })
+    }
+}
+
+/// Both simulation paths consume one complete draw per trial. None is a
+/// loss, Some(0) an outright win, and Some(n) a split with n opponents.
+#[inline]
+fn simulate(
+    trials: u32,
+    early_stop: Option<EarlyStop>,
+    mut showdown: impl FnMut() -> Option<u32>,
+) -> EquityResult {
+    let mut wins = 0;
+    let mut ties = 0;
+    let mut share_sum = 0;
+    let mut completed: u32 = 0;
+    let es_min_trials = early_stop.map(|e| e.min_trials.min(trials));
+    for _ in 0..trials {
+        match showdown() {
+            None => {}
+            Some(0) => {
                 wins += 1;
                 share_sum += SHARE_SCALE;
-            } else {
-                // (1 + tied)-way chop: hero takes a 1/(1+tied) pot share.
-                // `1 + tied` ≤ 6 (6-max cap) always divides SHARE_SCALE exactly.
-                ties += 1;
-                share_sum += SHARE_SCALE / (1 + tied as u64);
             }
-
-            completed += 1;
-
-            // ADR-082 early-stop: only when a policy is set, only after `min_trials`,
-            // and only on the K-cadence (≤ 36 checks over the 1000→10000 window).
-            // The break uses the `completed` trials accumulated so far; `from_counts`
-            // takes the actual count so a shorter sample rounds correctly.
-            if let (Some(min_t), Some(es)) = (es_min_trials, early_stop) {
-                if completed >= min_t
-                    && completed.is_multiple_of(EARLY_STOP_CHECK_EVERY)
-                    && wilson_half_width(share_sum, completed) < es.half_width
-                {
-                    break;
-                }
+            Some(tied) => {
+                // Up to six players share the pot. SHARE_SCALE is divisible
+                // by every possible number of winners.
+                ties += 1;
+                share_sum += SHARE_SCALE / (1 + u64::from(tied));
             }
         }
-        trials_run = completed;
+        completed += 1;
+        // ADR-082 checks the accumulated integer share only at the original
+        // cadence. It never consumes randomness or changes the sample prefix.
+        if let (Some(min_t), Some(es)) = (es_min_trials, early_stop) {
+            if completed >= min_t
+                && completed.is_multiple_of(EARLY_STOP_CHECK_EVERY)
+                && wilson_half_width(share_sum, completed) < es.half_width
+            {
+                break;
+            }
+        }
     }
-
-    EquityResult::from_counts(wins as u64, ties as u64, share_sum, trials_run as u64)
+    EquityResult::from_counts(wins, ties, share_sum, u64::from(completed))
 }
 
 /// Wilson-STYLE conservative half-width at 95% (`z = 1.959964`) on the running
@@ -768,7 +775,8 @@ fn deck_minus(used: &[Card]) -> Vec<Card> {
 /// an O(n) full shuffle into an O(k) draw when only `k ≪ n` cards are needed
 /// (k = board fill + 2·opponents ≤ 15; n ≈ 45–50). Same `rng` sequence ⇒ same
 /// draws ⇒ deterministic (ADR-043 §6).
-fn draw_prefix(deck: &mut [Card], k: usize, rng: &mut EquityRng) {
+#[inline]
+fn draw_prefix<T>(deck: &mut [T], k: usize, rng: &mut EquityRng) {
     let n = deck.len();
     let k = k.min(n);
     for i in 0..k {
@@ -945,6 +953,47 @@ mod tests {
             input.early_stop = None;
             input.trials = EARLY_STOP_CHECK_EVERY * 2;
             assert_eq!(cached, equity_impl::<BoardEval, false, false>(input));
+        }
+    }
+
+    #[test]
+    fn five_opponent_draws_match_every_showdown_on_all_streets() {
+        fn check<const MISSING: usize>(input: &EquityInput) {
+            let mut used = input.board.all_cards();
+            used.extend(input.hero.as_array());
+            let mut deck = deck_minus(&used);
+            let mut next = five::showdowns::<MISSING>(input, &deck);
+            let mut rng = EquityRng::new(input.seed);
+
+            // Compare every trial before rounding, including how many players
+            // split the pot. An early loss must not alter the next draw.
+            for trial in 0..2048 {
+                draw_prefix(&mut deck, MISSING + 10, &mut rng);
+                let mut board = input.board.clone();
+                fill_board_from_runout(&mut board, &deck);
+                let others: [_; 5] = std::array::from_fn(|i| {
+                    let j = MISSING + 2 * i;
+                    HoleCards::new(deck[j], deck[j + 1])
+                });
+                let expected = showdown_share(&input.hero, &board, &others);
+                let actual = match next() {
+                    None => (0, 0, 0),
+                    Some(0) => (1, 0, SHARE_SCALE),
+                    Some(tied) => (0, 1, SHARE_SCALE / (1 + u64::from(tied))),
+                };
+                assert_eq!(actual, expected, "{input:?} trial {trial}");
+            }
+        }
+
+        for seed in [0, 0x1234_5678, u64::MAX] {
+            let mut spot = random_spot(None, 5, seed);
+            check::<2>(&spot);
+            spot.board.turn = Some(Card::new(Rank::Six, Suit::Hearts));
+            check::<1>(&spot);
+            spot.board.river = Some(Card::new(Rank::Seven, Suit::Diamonds));
+            check::<0>(&spot);
+            spot.board = BoardCards::empty();
+            check::<5>(&spot);
         }
     }
 

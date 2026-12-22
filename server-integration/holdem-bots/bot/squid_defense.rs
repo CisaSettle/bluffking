@@ -634,6 +634,75 @@ fn showdown_reading(
     result
 }
 
+/// One opponent cannot conflict with a previous draw. In that case every
+/// successful trial consumes exactly one unit draw and the same size shuffle.
+/// Replay the fixed simulation seed on indices once per street. Neither the
+/// weights nor any cards are shared between decisions.
+struct HeadsUpTrial {
+    draw: f64,
+    first: usize,
+    second: usize,
+}
+
+fn heads_up_trials(remaining: usize) -> &'static [HeadsUpTrial] {
+    use std::sync::LazyLock;
+
+    fn plan<const N: usize>() -> Vec<HeadsUpTrial> {
+        let mut rng = StdRng::seed_from_u64(SEED);
+        (0..TRIALS)
+            .map(|_| {
+                let draw = rng.gen::<f64>();
+                let mut order: [usize; N] = std::array::from_fn(|i| i);
+                order.shuffle(&mut rng);
+                HeadsUpTrial {
+                    draw,
+                    first: order[0],
+                    second: order[1],
+                }
+            })
+            .collect()
+    }
+    static FLOP: LazyLock<Vec<HeadsUpTrial>> = LazyLock::new(plan::<45>);
+    static TURN: LazyLock<Vec<HeadsUpTrial>> = LazyLock::new(plan::<44>);
+    match remaining {
+        45 => &FLOP,
+        44 => &TURN,
+        _ => &[],
+    }
+}
+
+/// Resolve positions in the deck with the two sampled cards removed.
+/// If a draw fails, the seed advances differently. Discard the entire plan
+/// and let the ordinary loop below handle the simulation from its start.
+fn heads_up_runouts(
+    deck: &[Card],
+    sampling: &HolePools<'_>,
+) -> Option<Vec<(HoleCards, Card, Card)>> {
+    let trials = heads_up_trials(deck.len().checked_sub(2)?);
+    if trials.is_empty() {
+        return None;
+    }
+    let mut positions = [0usize; 52];
+    let index = |c| card_bit(c).trailing_zeros() as usize;
+    for (i, &c) in deck.iter().enumerate() {
+        positions[index(c)] = i;
+    }
+    trials
+        .iter()
+        .map(|trial| {
+            let h = sampling.draw_single(trial.draw)?;
+            let a = positions[index(h.card1)];
+            let b = positions[index(h.card2)];
+            let pick = |mut i| {
+                i += usize::from(i >= a.min(b));
+                i += usize::from(i >= a.max(b));
+                deck[i]
+            };
+            Some((h, pick(trial.first), pick(trial.second)))
+        })
+        .collect()
+}
+
 fn simulate_showdown(
     ctx: &DecisionContext<'_>,
     opponents: &[&SeatPublic],
@@ -680,19 +749,34 @@ fn simulate_showdown(
     let mut holes = Vec::with_capacity(pools.len());
     let mut rest: Vec<Card> = Vec::with_capacity(deck.len());
     let mut cards: Vec<Card> = Vec::with_capacity(5);
-    for _ in 0..TRIALS {
-        if !sample_holes_into(&sampling, &mut rng, &mut holes) {
-            continue;
-        }
-        let used = holes.iter().fold(known, |m, h| m | mask(*h));
+    let runouts = if pools.len() == 1 && matches!(board_cards.len(), 3 | 4) {
+        heads_up_runouts(&deck, &sampling)
+    } else {
+        None
+    };
+    for i in 0..TRIALS {
         cards.clear();
         cards.extend_from_slice(&board_cards);
-        if cards.len() < 5 {
-            rest.clear();
-            rest.extend(deck.iter().copied().filter(|c| used & card_bit(*c) == 0));
-            rest.shuffle(&mut rng);
-            let missing = 5 - cards.len();
-            cards.extend(rest.iter().take(missing));
+        if let Some(runouts) = &runouts {
+            let (h, first, second) = runouts[i as usize];
+            holes.clear();
+            holes.push(h);
+            cards.push(first);
+            if cards.len() < 5 {
+                cards.push(second);
+            }
+        } else {
+            if !sample_holes_into(&sampling, &mut rng, &mut holes) {
+                continue;
+            }
+            if cards.len() < 5 {
+                let used = holes.iter().fold(known, |m, h| m | mask(*h));
+                rest.clear();
+                rest.extend(deck.iter().copied().filter(|c| used & card_bit(*c) == 0));
+                rest.shuffle(&mut rng);
+                let missing = 5 - cards.len();
+                cards.extend(rest.iter().take(missing));
+            }
         }
         let board = BoardCards {
             flop: Some([cards[0], cards[1], cards[2]]),
@@ -888,6 +972,56 @@ mod tests {
     use super::*;
     use crate::bot::shark::tests::opening;
     use engine::card::parse_card;
+
+    #[test]
+    fn heads_up_runouts_match_every_draw_and_seeded_shuffle() {
+        let mut cards: Vec<_> = Rank::ALL
+            .into_iter()
+            .flat_map(|rank| Suit::ALL.map(|suit| Card::new(rank, suit)))
+            .collect();
+        cards.shuffle(&mut StdRng::seed_from_u64(17));
+        for n in [47, 46] {
+            let deck = &cards[..n];
+            let end = n - 1;
+            let weighted: Vec<_> = deck
+                .iter()
+                .enumerate()
+                .flat_map(|(i, &a)| {
+                    deck[i + 1..].iter().enumerate().map(move |(j, &b)| {
+                        (HoleCards::new(a, b), ((i * 7 + j) % 13) as f64 / 13.0)
+                    })
+                })
+                .collect();
+            let single = |i: usize, j: usize| vec![(HoleCards::new(deck[i], deck[j]), 1.0)];
+            for pool in [weighted, single(end, 0), single(0, 1), single(end - 1, end)] {
+                let pools = [pool];
+                let sampling = HolePools::new(&pools);
+                let planned = heads_up_runouts(deck, &sampling).unwrap();
+                assert_eq!(planned.len(), TRIALS as usize);
+                let mut rng = StdRng::seed_from_u64(SEED);
+                let mut holes = Vec::new();
+                for (h, first, second) in planned {
+                    assert!(sample_holes_into(&sampling, &mut rng, &mut holes));
+                    assert_eq!(holes, [h]);
+                    let mut rest: Vec<_> = deck
+                        .iter()
+                        .copied()
+                        .filter(|c| mask(h) & card_bit(*c) == 0)
+                        .collect();
+                    rest.shuffle(&mut rng);
+                    assert_eq!([first, second], rest[..2]);
+                }
+            }
+            let empty = [vec![(HoleCards::new(deck[0], deck[1]), 0.0)]];
+            assert!(heads_up_runouts(deck, &HolePools::new(&empty)).is_none());
+            let opponents = [single(0, 1), single(2, 3)];
+            assert!(heads_up_runouts(deck, &HolePools::new(&opponents)).is_none());
+        }
+        let one = [vec![(HoleCards::new(cards[2], cards[3]), 1.0)]];
+        for n in [45, 50] {
+            assert!(heads_up_runouts(&cards[..n], &HolePools::new(&one)).is_none());
+        }
+    }
 
     #[test]
     fn full_token_contest_still_respects_a_paid_off_turn_barrel() {

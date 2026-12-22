@@ -8,6 +8,8 @@ use super::{card_index, BoardCards, HandRank, HoleCards, SimulationBoard};
 pub(super) struct Board(u64);
 
 impl SimulationBoard for Board {
+    const PACKED_FIVE: bool = true;
+
     #[inline]
     fn from_board(board: &BoardCards) -> Self {
         debug_assert_eq!(board.count(), 5);
@@ -121,6 +123,23 @@ fn rank_seven(cards: u64) -> HandRank {
         HandRank::ThreeOfAKind(strength)
     } else {
         HandRank::OnePair(strength)
+    }
+}
+
+/// Compare seven-card hands with a single integer operation. Preserve
+/// HandRank's category order above the two 13-bit strength fields.
+#[inline]
+pub(super) fn strength(cards: u64) -> u32 {
+    match rank_seven(cards) {
+        HandRank::HighCard(v) => v,
+        HandRank::OnePair(v) => (1 << 26) | v,
+        HandRank::TwoPair(v) => (2 << 26) | v,
+        HandRank::ThreeOfAKind(v) => (3 << 26) | v,
+        HandRank::Straight(v) => (4 << 26) | v,
+        HandRank::Flush(v) => (5 << 26) | v,
+        HandRank::FullHouse(v) => (6 << 26) | v,
+        HandRank::FourOfAKind(v) => (7 << 26) | v,
+        HandRank::StraightFlush(v) => (8 << 26) | v,
     }
 }
 

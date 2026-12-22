@@ -813,6 +813,12 @@ impl<'a> HolePools<'a> {
             prefix,
         }
     }
+
+    /// Replay the one draw made by `sample_holes_into` for a lone opponent.
+    pub(super) fn draw_single(&self, unit: f64) -> Option<HoleCards> {
+        let [pool] = self.pools else { return None };
+        draw_hole(pool, self.prefix[0].as_deref(), unit * self.totals[0])
+    }
 }
 
 /// The holding the linear walk `draw -= w` stops at (the first entry that
