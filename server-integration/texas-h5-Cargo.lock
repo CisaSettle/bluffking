@@ -3121,6 +3121,7 @@ dependencies = [
  "bnb-hd-recovery",
  "bytemuck",
  "chrono",
+ "crossbeam-channel",
  "curve25519-dalek",
  "dashmap",
  "draw-games",
