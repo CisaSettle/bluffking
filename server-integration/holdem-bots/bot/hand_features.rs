@@ -29,6 +29,31 @@ pub enum BoardTexture {
     Wet,
 }
 
+/// The made hand on the first `street` streets of `board` (1 flop, 2 turn,
+/// 3 river) for callers outside the bots: 0 for nothing, a hand the board
+/// makes by itself or a weak made hand (an underpair to the board, ace high),
+/// 1 one pair, 2 two pair, 3 trips or better.
+pub fn made_hand_tier(hole: HoleCards, board: &[engine::Card], street: i16) -> Option<u8> {
+    let shown = match street {
+        1 => 3,
+        2 => 4,
+        3 => 5,
+        _ => return None,
+    };
+    let cards = board.get(..shown)?;
+    let board = BoardCards {
+        flop: Some([cards[0], cards[1], cards[2]]),
+        turn: cards.get(3).copied(),
+        river: cards.get(4).copied(),
+    };
+    Some(match made_hand_bucket(hole, &board) {
+        MadeHand::Air | MadeHand::BoardMade | MadeHand::WeakMade => 0,
+        MadeHand::OnePair => 1,
+        MadeHand::TwoPair => 2,
+        MadeHand::TripsPlus | MadeHand::StraightFlushPlus => 3,
+    })
+}
+
 pub(super) fn made_hand_bucket(hole: HoleCards, board: &BoardCards) -> MadeHand {
     if board.count() == 0 {
         return MadeHand::Air;
