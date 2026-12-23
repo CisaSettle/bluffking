@@ -4,6 +4,12 @@
 
 **Pure-Rust poker rules, equity / post-hand solvers and verifiable dealing, plus public lottery/dice draw rules and an offline proof verifier.**
 
+**免费网页版在线玩 · Play free in the browser:** [德州扑克 Texas Hold'em](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=zh) · [炸金花 Zha Jin Hua](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=zh) · [牛牛 Niu Niu](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=zh)
+
+免注册和 AI 人机练习，注册免费账号后可和真人同桌或开好友房。免下载，不涉及真钱。
+
+中文入口页：[德州扑克网页版](https://cisasettle.github.io/bluffking/texas-holdem/) · [炸金花网页版](https://cisasettle.github.io/bluffking/zha-jin-hua/) · [牛牛网页版](https://cisasettle.github.io/bluffking/niu-niu/)
+
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 [![Rust 2021](https://img.shields.io/badge/Rust-2021-orange.svg)](https://www.rust-lang.org)
 

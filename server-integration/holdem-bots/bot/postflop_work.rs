@@ -56,7 +56,7 @@ pub(crate) struct Hand {
     // a hand, scored at settlement, and the (player, street) reads that
     // already counted a turned-down call this hand.
     scored_calls: Vec<call_results::ScoredCall>,
-    call_passes: Vec<(uuid::Uuid, Street)>,
+    call_passes: Vec<(uuid::Uuid, Street, call_results::Class)>,
 }
 
 enum Outcome<T> {
@@ -268,9 +268,15 @@ impl Hand {
     }
 
     /// Whether this is the hand's first such call turned down against `user`
-    /// on `street`: several bots passing on one wager are one event.
-    pub(crate) fn note_call_pass(&mut self, user: uuid::Uuid, street: Street) -> bool {
-        let key = (user, street);
+    /// on `street` with a hand of `class`: several bots passing on one wager
+    /// are one event.
+    pub(crate) fn note_call_pass(
+        &mut self,
+        user: uuid::Uuid,
+        street: Street,
+        class: call_results::Class,
+    ) -> bool {
+        let key = (user, street, class);
         let first = !self.call_passes.contains(&key);
         if first {
             self.call_passes.push(key);

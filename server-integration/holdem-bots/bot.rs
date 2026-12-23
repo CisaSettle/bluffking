@@ -1268,8 +1268,9 @@ fn review(
         let action = commitment::discipline(ctx, action, opponents);
         let folded = matches!(action, PlayerAction::Fold);
         let defended = squid_defense::defend(ctx, action.clone());
-        // A call without a hand is weighed once more on what such calls
-        // against this player have returned, whichever layer made it.
+        // A call without a hand or with one pair is weighed once more on
+        // what such calls against this player have returned, whichever
+        // layer made it.
         let defended = call_results::review(ctx, defended);
         if defended == PlayerAction::Call && river_bluffs::decline_call(ctx) {
             ctx.token_call = None;

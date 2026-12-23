@@ -24,10 +24,13 @@
 //! | 34–36 | flop/turn/river big raise over a wager, in big blinds |
 //! | 37 | preflop 4-bet or later, not all-in |
 //! | 40 + postflop line | same postflop wager in a 4-bet or larger pot |
+//! | 104–105 | what the bots' flop/turn calls without a hand returned ([`super::call_results`]) |
+//! | 124–127 | the same for calls with a pair below top pair (flop, turn) and with top pair or an overpair |
 //! | 106–109 | big multiway opens: pot+ flop, pot+ turn by initiative, delayed river overbet |
 //! | 110–116 | the human's answers to a bot's raise or preflop all-in ([`RaiseRead`]) |
 //! | 117–119 | the human's answers to a bot's sized preflop 4-bet or later ([`RaiseRead`]) |
 //! | 120–123 | the human's folds to a bot's blind steal, 3-bet and raise over a limp ([`RaiseRead`]) |
+//! | 252 | the human's folds of a limp to a bot's raise above 12 bb ([`RaiseRead`]) |
 //!
 //! A big wager is read twice: under its pot-fraction line and under the big
 //! line of its street. Pot fractions pool a half-pot bet of 5 bb with one of
@@ -101,6 +104,12 @@ pub(crate) const STEAL_FOLD_BB: u8 = 120;
 const STEAL_FOLD_SB: u8 = 121;
 const THREE_BET_FOLD: u8 = 122;
 const ISO_FOLD: u8 = 123;
+/// The same limper's folds to a raise over it above [`ISO_LARGE_BB`] big
+/// blinds: a player who calls the ordinary isolation size and gives the
+/// limp up to a real raise is two different reads.
+const ISO_FOLD_LARGE: u8 = 252;
+/// A raise over limps to more than this many big blinds is a large one.
+pub const ISO_LARGE_BB: f64 = 12.0;
 
 const MUSHROOM_OPEN_SHOVE_FOLDS: u8 = 251;
 
@@ -1087,9 +1096,14 @@ pub struct RaiseRead {
     /// Folds of this player's open to a sized 3-bet, above
     /// [`THREE_BET_FOLD_PRIOR`].
     pub three_bet_fold: f64,
-    /// Folds of this player's limp to a raise over it, above
-    /// [`ISO_FOLD_PRIOR`].
+    /// Folds of this player's limp to a raise over it of at most
+    /// [`ISO_LARGE_BB`] big blinds, above [`ISO_FOLD_PRIOR`].
     pub iso_fold: f64,
+    /// The same of this player alone, without the population's share.
+    pub iso_fold_own: f64,
+    /// This player's own folds of a limp to a larger raise over it, above
+    /// [`ISO_FOLD_PRIOR`].
+    pub iso_fold_large: f64,
 }
 
 /// The read of `user`'s answers to the bots' raises on `street`: the
@@ -1125,6 +1139,8 @@ pub fn raise_read(beans: bool, squid: bool, street: Street, user: Option<Uuid>) 
             small_blind_fold: read(STEAL_FOLD_SB),
             three_bet_fold: read(THREE_BET_FOLD),
             iso_fold: read(ISO_FOLD),
+            iso_fold_own: own(ISO_FOLD),
+            iso_fold_large: own(ISO_FOLD_LARGE),
             ..RaiseRead::default()
         },
     }
@@ -1467,8 +1483,10 @@ fn observe_preflop_answers(
                 continue;
             }
             if let Some(user) = user(g.player_id) {
+                let large = f64::from(raise.committed_to.0)
+                    > ISO_LARGE_BB * f64::from(big_blind.max(1));
                 observe(
-                    ISO_FOLD,
+                    if large { ISO_FOLD_LARGE } else { ISO_FOLD },
                     user,
                     g.action == PlayerAction::Fold,
                     ISO_FOLD_PRIOR,

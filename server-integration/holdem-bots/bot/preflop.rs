@@ -257,6 +257,13 @@ pub(super) fn decide_rfi(ctx: &mut DecisionContext<'_>, bb: u32) -> PlayerAction
     } else {
         // Isolation size: the open plus one big blind per limper.
         let raise_chips = rfi_open_chips(ctx, bb).saturating_add(bb.saturating_mul(limpers));
+        let raise_chips = if limper_calls_small_raises(ctx) {
+            raise_chips
+                .saturating_mul(ISO_LARGE_FACTOR)
+                .max((ISO_LARGE_FLOOR_BB * f64::from(bb)).round() as u32)
+        } else {
+            raise_chips
+        };
         emit_raise(ctx, raise_chips)
     }
 }
@@ -366,6 +373,33 @@ fn steal_width(pct: f64, assumed: f64, read: f64, risk: u32, pot: u32) -> f64 {
     pct + (STEAL_WIDTH_CAP - pct).max(0.0) * reach
 }
 
+/// A limper's own read below this calls the ordinary isolation raise: at the
+/// assumed 40% a player who folds one limp in four reads about −0.15 after
+/// thirty raises.
+const ISO_CALLS_SMALL: f64 = -0.10;
+/// A limper's own read of the large raise below this calls it too.
+const ISO_CALLS_LARGE: f64 = -0.05;
+/// The large isolation raise: this many ordinary ones, and at least
+/// [`ISO_LARGE_FLOOR_BB`] big blinds (above [`adapt::ISO_LARGE_BB`], so its
+/// answers are read apart).
+const ISO_LARGE_FACTOR: u32 = 3;
+const ISO_LARGE_FLOOR_BB: f64 = 15.0;
+
+/// Whether a human who limped has been calling the bots' ordinary raises
+/// over its limps (its own answers alone) and has not been calling the large
+/// one. Prod 2026-12-18..22, one player limping 530 times in five days at
+/// nine-seat tables: 63 raises over the limp it could call for at most 12
+/// big blinds were folded to 6 times, 18 of 12 to 60 big blinds 16 times.
+/// Against such a limper the raise is the large one, and the limper's
+/// answers to it widen or end it ([`iso_raise_pct_against`]).
+fn limper_calls_small_raises(ctx: &DecisionContext<'_>) -> bool {
+    ctx.street_actions
+        .iter()
+        .filter(|(seat, a)| *seat != ctx.seat && matches!(a, PlayerAction::Call))
+        .map(|(seat, _)| preflop_read(ctx, *seat))
+        .any(|r| r.iso_fold_own <= ISO_CALLS_SMALL && r.iso_fold_large > ISO_CALLS_LARGE)
+}
+
 /// Width of the raise over `limpers` flat calls against the players who
 /// limped. Each limper keeps [`ISO_WIDTH_PER_LIMPER`] of the unopened width
 /// as before; one who has been folding its limps to the bots' raises
@@ -379,7 +413,16 @@ fn iso_raise_pct_against(ctx: &DecisionContext<'_>, unopened_pct: f64, limpers: 
         .street_actions
         .iter()
         .filter(|(seat, a)| *seat != ctx.seat && matches!(a, PlayerAction::Call))
-        .map(|(seat, _)| preflop_read(ctx, *seat).iso_fold)
+        .map(|(seat, _)| {
+            let read = preflop_read(ctx, *seat);
+            // Against a limper who gets the large raise, its answers to that
+            // raise set the width.
+            if read.iso_fold_own <= ISO_CALLS_SMALL && read.iso_fold_large > ISO_CALLS_LARGE {
+                read.iso_fold_large
+            } else {
+                read.iso_fold
+            }
+        })
         .collect();
     if reads.iter().all(|excess| *excess == 0.0) {
         return iso_raise_pct(unopened_pct, limpers);
@@ -1428,6 +1471,48 @@ mod tests {
             .map(raise_to)
             .chain([PlayerAction::Call]);
         play_preflop(&stacks, actions)
+    }
+
+    /// The button's raise with aces over one limp from seat 3, whose reads
+    /// of the ordinary and the large raise over its limps are given.
+    fn raise_over_limp(small: f64, large: f64) -> u32 {
+        let game = play_preflop(&[2_000; 4], [PlayerAction::Call]);
+        let action = snapshot_with(
+            &game,
+            |_| {},
+            |ctx| {
+                ctx.position = ctx.table.position_of(ctx.seat).unwrap();
+                ctx.stack_bb = ctx.stack_chips / ctx.big_blind;
+                ctx.num_callers_so_far = 1;
+                let [a, b] = ["As", "Ah"].map(|s| parse_card(s).unwrap());
+                ctx.hole = HoleCards::new(a, b);
+                let mut read = super::super::squid_defense::SquidRead::prior(3);
+                read.raise.iso_fold = small;
+                read.raise.iso_fold_own = small;
+                read.raise.iso_fold_large = large;
+                ctx.squid_defense.reads.push(read);
+                decide_rfi(ctx, ctx.big_blind)
+            },
+        );
+        match action {
+            PlayerAction::Raise { amount } => amount.0,
+            other => panic!("expected a raise, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_limper_who_calls_small_raises_gets_the_large_one_until_it_calls_that_too() {
+        let ordinary = raise_over_limp(0.0, 0.0);
+        assert!(ordinary <= 60, "{ordinary}");
+        // Population-topped reads alone and a limper who folds change nothing.
+        assert_eq!(raise_over_limp(0.3, 0.0), ordinary);
+        // Calls the ordinary raise: three of them, at least fifteen blinds.
+        let large = raise_over_limp(-0.3, 0.0);
+        assert_eq!(large, (ordinary * 3).max(150));
+        assert!(f64::from(large) > adapt::ISO_LARGE_BB * 10.0);
+        assert_eq!(raise_over_limp(-0.3, 0.5), large);
+        // Calls the large one as well: back to the ordinary size.
+        assert_eq!(raise_over_limp(-0.3, -0.2), ordinary);
     }
 
     fn shark_three_bet(game: &GameHand, cards: [&str; 2]) -> PlayerAction {

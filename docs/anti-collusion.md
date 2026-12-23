@@ -46,7 +46,7 @@ Three layers cover the same tables at different speeds:
 
 ## 4. Detector families
 
-### 4.1 Texas Hold'em (cash tables)
+### 4.1 Texas Hold'em (regular tables)
 
 - **Directed soft play.** Voluntary folds against one opponent compared with the same player's folds against others at the same street and bet pressure.
 - **Opponent-specific preflop and flop decisions.** Fold to a re-raise, fold to a squeeze, and skipped continuation bets, measured per opponent and matched on position, table size, stakes, effective stack depth and price.

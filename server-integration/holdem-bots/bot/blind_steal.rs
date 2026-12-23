@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 pub(crate) const OPEN_SOURCE: &str = "gtopen_sb_steal_read";
 
-/// Exists only for the current cash hand. An ordinary baseline open never
+/// Exists only for the current regular-table hand. An ordinary baseline open never
 /// activates the special continuation, even when it uses the same size.
 /// Reconnects keep the same room actor. The runtime checkpoint abandons an
 /// unfinished hand on a process restart and returns its commitments.

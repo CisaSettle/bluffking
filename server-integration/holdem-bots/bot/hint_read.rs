@@ -111,7 +111,7 @@ pub fn strongest(ctx: &DecisionContext<'_>) -> Option<HintRead> {
     offer(
         ctx.last_aggressor_seat,
         Kind::Other,
-        ctx.call_feedback.result,
+        super::call_results::read(ctx),
     );
     offer(ctx.last_aggressor_seat, Kind::Other, ctx.token_call_result);
     let depth = (ctx.street == Street::Preflop).then(|| super::preflop_raise_depth(ctx));
@@ -158,7 +158,7 @@ pub fn clear(ctx: &mut DecisionContext<'_>) {
     ctx.line_pressure = 0.0;
     ctx.open_pressure = 0.0;
     ctx.token_call_result = 0.0;
-    ctx.call_feedback.result = 0.0;
+    ctx.call_feedback.result = Default::default();
     ctx.squid_defense.contest = 0.0;
     for read in &mut ctx.squid_defense.reads {
         *read = SquidRead::prior(read.seat);
