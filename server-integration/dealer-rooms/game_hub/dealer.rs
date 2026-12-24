@@ -2106,6 +2106,16 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
                     self.fan_out(&payload, None);
                 }
             }
+            Cmd::PodiumArrival { target, copy } => {
+                if self.saved.seats.seat_of(target).is_some() {
+                    let payload = self.reminders.official(
+                        crate::protocol::ChatNotice::Director,
+                        copy.0,
+                        copy.1,
+                    );
+                    self.fan_out(&payload, None);
+                }
+            }
             // A fair-play lead about players at this table (a shared IP or
             // nearby devices) is posted like in every other room.
             Cmd::Notice {

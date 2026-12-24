@@ -276,6 +276,23 @@ pub struct HostInsurance {
 }
 
 impl HostInsurance {
+    /// The insurer of a table whose insurance the system underwrites. It is
+    /// no player: it holds no seat and no stack.
+    pub const SYSTEM: PlayerId = PlayerId::new(u64::MAX);
+
+    pub fn system(self) -> bool {
+        self.host == Self::SYSTEM
+    }
+
+    /// What the system insurer made on this contract (negative: it paid).
+    pub fn system_net(self) -> i64 {
+        if self.system() {
+            i64::from(self.premium) - i64::from(self.payout)
+        } else {
+            0
+        }
+    }
+
     pub fn topup_for(self, player: u64) -> u32 {
         if player == self.host.inner() {
             self.host_topup

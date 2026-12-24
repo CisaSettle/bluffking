@@ -853,9 +853,16 @@ impl GameHand {
     ) -> bool {
         let buyer = insurance.buyer.inner();
         let host = insurance.host.inner();
-        let (Some(&buyer_stack), Some(&host_stack)) = (
+        // The system insurer has no seat: its side of the contract is the
+        // buyer's stack change alone, and it never needs funding.
+        let system = insurance.system();
+        let (Some(&buyer_stack), Some(host_stack)) = (
             result.final_stacks.get(&buyer),
-            result.final_stacks.get(&host),
+            if system {
+                Some(u32::MAX)
+            } else {
+                result.final_stacks.get(&host).copied()
+            },
         ) else {
             return false;
         };
@@ -880,17 +887,22 @@ impl GameHand {
             (buyer_end, host_stack.saturating_sub(payment))
         } else {
             let payment = insurance.premium - insurance.payout;
-            let Some(host_end) = host_stack
-                .checked_add(payment)
-                .filter(|&v| i32::try_from(v).is_ok())
-            else {
+            let Some(host_end) = (if system {
+                Some(host_stack)
+            } else {
+                host_stack
+                    .checked_add(payment)
+                    .filter(|&v| i32::try_from(v).is_ok())
+            }) else {
                 return false;
             };
             insurance.buyer_topup = payment.saturating_sub(buyer_stack);
             (buyer_stack.saturating_sub(payment), host_end)
         };
         result.final_stacks.insert(buyer, buyer_end);
-        result.final_stacks.insert(host, host_end);
+        if !system {
+            result.final_stacks.insert(host, host_end);
+        }
         result.host_insurance.push(insurance);
         for event in &mut self.events {
             if let EngineEvent::HandFinished { result: queued } = event {
@@ -1693,6 +1705,36 @@ mod premium_bounty_tests {
         assert_eq!(ranked[1].1.name(), "full_house");
         let ranked = rank_players_by_variant(PokerVariant::Holdem, &players, &board);
         assert_eq!(ranked[0].0, PlayerId(2));
+    }
+
+    #[test]
+    fn system_insurance_moves_only_the_buyer_stack() {
+        let (mut hand, mut result) = fixture(["Ah", "Ad"], ["As", "Kc", "2s", "3d", "4c"]);
+        let before = result.final_stacks.clone();
+        let contract = |street, pot_index, premium, payout| HostInsurance {
+            street,
+            pot_index,
+            host: HostInsurance::SYSTEM,
+            buyer: PlayerId(1),
+            outs: 4,
+            odds_tenths: 80,
+            premium,
+            payout,
+            host_topup: 0,
+            buyer_topup: 0,
+        };
+        // A hit pays the buyer from outside the table.
+        assert!(hand.apply_host_insurance(&mut result, contract(Street::River, 0, 5, 40)));
+        assert_eq!(result.final_stacks[&1], before[&1] + 35);
+        assert_eq!(result.final_stacks[&2], before[&2]);
+        assert!(!result.final_stacks.contains_key(&HostInsurance::SYSTEM.inner()));
+        assert_eq!(result.host_insurance[0].host_topup, 0);
+        assert_eq!(result.host_insurance[0].system_net(), -35);
+        // A miss costs the buyer the premium.
+        assert!(hand.apply_host_insurance(&mut result, contract(Street::Turn, 0, 7, 0)));
+        assert_eq!(result.final_stacks[&1], before[&1] + 28);
+        assert_eq!(result.host_insurance[1].system_net(), 7);
+        assert_eq!(result.host_insurance[1].delta_for(1), -7);
     }
 
     #[test]
