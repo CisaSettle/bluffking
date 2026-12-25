@@ -8,6 +8,8 @@
 
 免注册和 AI 人机练习，注册免费账号后可和真人同桌或开好友房。免下载，不涉及真钱。
 
+按游戏找源码：[德州扑克](games/德州扑克/) · [炸金花](games/炸金花/) · [牛牛](games/牛牛/) · [全部游戏 All games](games/)
+
 中文入口页：[德州扑克网页版](https://cisasettle.github.io/bluffking/texas-holdem/) · [炸金花网页版](https://cisasettle.github.io/bluffking/zha-jin-hua/) · [牛牛网页版](https://cisasettle.github.io/bluffking/niu-niu/)
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
@@ -24,6 +26,20 @@ English · [中文](#中文)
 
 > [!NOTE]
 > **This is the open-source subset of [BluffKing](https://bluffking.ai)** — a fair, **no-real-money** game center funded by memberships, offering Texas Hold'em alongside mahjong, card, board, dice and casual games on the web, Telegram, iOS and Android. These crates are the poker **engine**, the **verifiable ("mental poker") dealing**, and the **postflop CFR solver** behind its Texas Hold'em tables and public poker tools; the game server (except [the Hold’em bot strategy](server-integration/holdem-bots/), its sealed dealer, published as [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs), its Zha Jin Hua dealer in [`server-integration/zjh/`](server-integration/zjh), the Big & Small and roulette room source in [`server-integration/dealer-rooms/`](server-integration/dealer-rooms), plus [server game outcome rules](server-integration/#game-outcome-source) and the draw proof verifier in [`draw-games/`](draw-games)), web/mobile clients, and website stay closed-source. Running at **[bluffking.ai](https://bluffking.ai)**, which offers this repo as the AGPL §13 Corresponding Source for the solver it serves. Its real server-blind cryptography (`crypto_real`) is **live in production for opt-in all-human "engine-blind" tables** with player-held shares. See the historical cross-vendor review and the current limits in the audit notes below.
+
+### Find it fast
+
+| I want to… | Go to |
+|---|---|
+| Find the source for one game | [`games/`](games/) — every game with its rule source, checking tool and play link |
+| Read about one game | [Texas Hold'em](games/texas-holdem/) · [Zha Jin Hua](games/zha-jin-hua/) · [Niu Niu](games/niu-niu/) |
+| Verify a dealt hand offline | [`mental-poker/`](mental-poker) — `pf_verify` |
+| Verify a lottery, dice, baccarat or roulette result | [`draw-games/verifier/`](draw-games/verifier) — `draw-verify` |
+| Use the poker rules engine or equity calculator | [`engine/`](engine) |
+| Solve a postflop spot | [`gto-solver/`](gto-solver) |
+| Read how the table bots decide | [`holdem-bots/`](server-integration/holdem-bots/) · [`zjh-bots/`](server-integration/zjh-bots/) |
+| Read the server rule source for other games | [`server-integration/`](server-integration/) |
+| Point an AI assistant or coding agent at this repository | [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) |
 
 ### Play in the browser
 
@@ -124,6 +140,20 @@ section) and [`SECURITY.md`](SECURITY.md).
 
 > [!NOTE]
 > **这是 [BluffKing](https://bluffking.ai) 的开源子集** —— BluffKing 是一个**不涉及真钱**、靠会员服务盈利的公平游戏中心,提供德州扑克以及麻将、棋牌、骰子与休闲游戏(网页、Telegram、iOS 与 Android)。这些 crate 是其德州扑克牌桌与公开扑克工具背后的扑克 **引擎**、**可验证("mental poker")发牌** 与 **翻后 CFR 求解器**;游戏服务器(其中的[德州扑克 AI 策略](server-integration/holdem-bots/)及密封发牌进程除外,已作为 [`server-integration/sealed_dealer.rs`](server-integration/sealed_dealer.rs) 公开,炸金花发牌见 [`server-integration/zjh/`](server-integration/zjh),押大小与轮盘房间源码见 [`server-integration/dealer-rooms/`](server-integration/dealer-rooms),[服务端开奖核心](server-integration/#game-outcome-source)及 [`draw-games/`](draw-games) 的开奖证明验证器)、Web/移动客户端与官网保持闭源。线上运行于 **[bluffking.ai](https://bluffking.ai)**,该站将本仓库作为其求解器的 AGPL §13 对应源码对外提供。它的真实服务端盲发密码学(`crypto_real`)已在生产环境 **为可选的全真人「engine-blind」牌桌启用**，解密份额由玩家设备持有。下文链接的审计说明收录历史复核和当前机制的边界。
+
+### 快速找到
+
+| 我想… | 去这里 |
+|---|---|
+| 找某一款游戏的源码 | [`games/`](games/)：每款游戏的规则源码、核验工具和试玩入口 |
+| 看某一款游戏的说明 | [德州扑克](games/德州扑克/) · [炸金花](games/炸金花/) · [牛牛](games/牛牛/) |
+| 离线核验一手牌的发牌 | [`mental-poker/`](mental-poker)：`pf_verify` |
+| 核验彩票、骰子、百家乐或轮盘的结果 | [`draw-games/verifier/`](draw-games/verifier)：`draw-verify` |
+| 使用德州扑克规则引擎或胜率计算 | [`engine/`](engine) |
+| 求解翻后局面 | [`gto-solver/`](gto-solver) |
+| 看牌桌 AI 怎么做决定 | [`holdem-bots/`](server-integration/holdem-bots/) · [`zjh-bots/`](server-integration/zjh-bots/) |
+| 看其他游戏的服务端规则源码 | [`server-integration/`](server-integration/) |
+| 让 AI 助手或编程代理读这个仓库 | [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) |
 
 ### 在线玩（免费网页版）
 

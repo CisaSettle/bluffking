@@ -29,14 +29,16 @@ pub struct AllInPublic {
 
 impl AllInPublic {
     /// A call closes the betting even though the bettor still has chips.
-    /// Both the session and the range model must recognise this spot.
+    /// Both the session and the range model must recognise this spot. On the
+    /// river the wager is an all-in for everything its caller can lose and is
+    /// priced as one.
     pub(crate) fn covered_call(
         street: Street,
         seat: u8,
         to_call: Chips,
         seats: &[SeatPublic],
     ) -> bool {
-        if !matches!(street, Street::Flop | Street::Turn) {
+        if street == Street::Preflop {
             return false;
         }
         let Some(hero) = seats.iter().find(|s| s.seat == seat && !s.folded) else {
@@ -424,6 +426,12 @@ fn pools(
         .collect();
     let history = ctx.public_history.unwrap_or_default();
     let mut preflop_shove_width = None;
+    // A river wager that covers the caller is an all-in for everything
+    // the caller can lose, whatever its bettor keeps behind.
+    let covering = ctx.street == Street::River
+        && AllInPublic::covered_call(ctx.street, ctx.seat, ctx.to_call, ctx.table.seats);
+    let covers =
+        |seat: &SeatPublic| covering && !seat.folded && Some(seat.seat) == ctx.last_aggressor_seat;
     let pools = live
         .iter()
         .map(|seat| {
@@ -457,7 +465,7 @@ fn pools(
             });
             // Match shove_read::tabled: count opponents at the wager. A fold
             // behind a multiway shove cannot turn it into a heads-up sample.
-            let shoved_now = seat.all_in
+            let shoved_now = (seat.all_in || covers(seat))
                 && last
                     .is_some_and(|i| history[i].increased_bet && history[i].street == ctx.street);
             let heads_up = ctx.table.live_opponents(ctx.seat) == Some(1)
@@ -507,7 +515,8 @@ fn pools(
                 if a.street == Street::Preflop && reach.is_some() {
                     continue;
                 }
-                let terminal_shove = seat.all_in && a.increased_bet && Some(index) == last;
+                let terminal_shove =
+                    (seat.all_in || covers(seat)) && a.increased_bet && Some(index) == last;
                 // Keep the flop bettor's range within each turn band. Restoring
                 // the initial prior here gives discarded hands full bluff weight.
                 if terminal_shove
@@ -1275,8 +1284,10 @@ pub(super) fn defend(
         return None;
     }
     let mut rng = StdRng::seed_from_u64(0x414c_4c49_4e45_5632);
-    let exact_river =
-        ctx.street == Street::River && dealt.len() == 1 && live.len() == 1 && live[0].all_in;
+    let exact_river = ctx.street == Street::River
+        && dealt.len() == 1
+        && live.len() == 1
+        && (live[0].all_in || covered);
     let mut sum = 0.0;
     let mut squid_sum = 0.0;
     let mut squares = 0.0;
@@ -1449,7 +1460,7 @@ mod reach_tests {
     }
 
     #[test]
-    fn a_covering_bet_closes_only_a_heads_up_flop_or_turn_call() {
+    fn a_covering_bet_closes_only_a_heads_up_postflop_call() {
         let mut players = [0, 1, 2].map(|seat| SeatPublic {
             seat,
             stack: 100,
@@ -1462,7 +1473,7 @@ mod reach_tests {
         assert!(covered(Street::Flop, &players));
         assert!(covered(Street::Turn, &players));
         assert!(!covered(Street::Preflop, &players));
-        assert!(!covered(Street::River, &players));
+        assert!(covered(Street::River, &players));
         players[0].stack += 1;
         assert!(!covered(Street::Turn, &players));
         players[0].stack -= 1;
@@ -1523,6 +1534,75 @@ mod reach_tests {
         ctx.squid_defense.bonus = 40000.0;
         assert_eq!(defend(&mut ctx, &model), None);
         assert!(ctx.all_in_evidence.is_none());
+    }
+
+    /// Production, 2026-12-18 to 22: heads-up on the river the bots folded
+    /// to wagers that covered them at a 28% price with hands that won 34% of
+    /// the time, while their answers to real all-ins of the same size were
+    /// sound. The two are one decision.
+    #[test]
+    fn a_covering_river_bet_is_priced_as_the_all_in_it_is() {
+        use crate::bot::shark::tests::opening;
+        fn card(s: &str) -> Card {
+            engine::card::parse_card(s).unwrap()
+        }
+        let board = BoardCards {
+            flop: Some([card("Ks"), card("9d"), card("4c")]),
+            turn: Some(card("7h")),
+            river: Some(card("2s")),
+        };
+        let stats = std::collections::HashMap::new();
+        let model = OpponentModel::new(&stats);
+        // 100 in the middle, 200 behind. The bettor shoves exactly 200, or
+        // bets 500 with 1,000 more behind.
+        let answer = |wager: u32, behind: u32, hole: [&str; 2]| {
+            let seats = [0, 1].map(|seat| SeatPublic {
+                seat,
+                stack: if seat == 0 { 200 } else { behind },
+                committed_this_street: if seat == 0 { 0 } else { wager },
+                all_in: seat == 1 && behind == 0,
+                folded: false,
+            });
+            let history = [PublicAction {
+                street: Street::River,
+                seat: 1,
+                action: if behind == 0 {
+                    PlayerAction::AllIn
+                } else {
+                    PlayerAction::Raise {
+                        amount: Chips(wager),
+                    }
+                },
+                increased_bet: true,
+                full_raise: true,
+                amount: wager,
+                committed_to: wager,
+                to_call_before: 0,
+                pot_before: 100,
+            }];
+            let mut rng = StdRng::seed_from_u64(1);
+            let mut ctx = opening(&mut rng, &board, &seats);
+            ctx.hole = HoleCards::new(card(hole[0]), card(hole[1]));
+            ctx.last_aggressor_seat = Some(1);
+            ctx.public_history = Some(&history);
+            ctx.can_raise = false;
+            ctx.current_bet = Chips(wager);
+            ctx.to_call = Chips(wager);
+            ctx.pot = Chips(100 + wager);
+            ctx.all_in_public = Some(AllInPublic {
+                contributions: vec![(0, 50), (1, 50 + wager)],
+                shared_ante: None,
+                mushrooms: None,
+                squid: None,
+            });
+            let action = defend(&mut ctx, &model);
+            let evidence = ctx.all_in_evidence.unwrap();
+            assert!(evidence.exact_river && evidence.margin == 0.0);
+            (action, evidence.call_minus_fold)
+        };
+        for hole in [["Kd", "Qd"], ["9s", "8s"], ["Ad", "Jd"]] {
+            assert_eq!(answer(500, 1000, hole), answer(200, 0, hole), "{hole:?}");
+        }
     }
 
     #[test]

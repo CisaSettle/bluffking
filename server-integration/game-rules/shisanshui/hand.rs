@@ -100,14 +100,19 @@ pub struct Hand {
 }
 
 impl Hand {
-    pub fn new(cfg: HandConfig, seats: &[(usize, u64)], deck: &[Card]) -> Result<Self, &'static str> {
-        let distinct = |v: Vec<usize>| v.iter().collect::<std::collections::HashSet<_>>().len() == v.len();
+    pub fn new(
+        cfg: HandConfig,
+        seats: &[(usize, u64)],
+        deck: &[Card],
+    ) -> Result<Self, &'static str> {
+        let distinct =
+            |v: Vec<usize>| v.iter().collect::<std::collections::HashSet<_>>().len() == v.len();
         if !(MIN_SEATS..=MAX_SEATS).contains(&cfg.max_seats)
             || !(MIN_SEATS..=cfg.max_seats).contains(&seats.len())
             || !ANTE_TIERS.contains(&cfg.ante)
-            || seats
-                .iter()
-                .any(|(s, b)| *s >= cfg.max_seats || *b < min_stack(&cfg) || *b > i64::MAX as u64 / 4)
+            || seats.iter().any(|(s, b)| {
+                *s >= cfg.max_seats || *b < min_stack(&cfg) || *b > i64::MAX as u64 / 4
+            })
             || !distinct(seats.iter().map(|s| s.0).collect())
             || deck.len() != 52
             || deck.iter().any(|c| !c.valid())
@@ -150,7 +155,10 @@ impl Hand {
         self.phase == Phase::Complete
     }
     pub fn needs_action(&self, seat: usize) -> bool {
-        self.phase == Phase::Arrange && self.participant(seat).is_some_and(|p| p.submitted.is_none())
+        self.phase == Phase::Arrange
+            && self
+                .participant(seat)
+                .is_some_and(|p| p.submitted.is_none())
     }
     fn arrangement(p: &Player, submit: &Submit) -> Result<Arrangement, &'static str> {
         let parse = |codes: &[String], len: usize| -> Result<Vec<Card>, &'static str> {
@@ -183,11 +191,21 @@ impl Hand {
         }
         Ok(Arrangement { rows, special })
     }
-    pub fn act(&mut self, seat: usize, phase: Phase, seq: u8, submit: &Submit) -> Result<(), &'static str> {
+    pub fn act(
+        &mut self,
+        seat: usize,
+        phase: Phase,
+        seq: u8,
+        submit: &Submit,
+    ) -> Result<(), &'static str> {
         if phase != self.phase || seq != self.phase.seq() {
             return Err("stale_action");
         }
-        let index = self.players.iter().position(|p| p.seat == seat).ok_or("not_in_hand")?;
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.seat == seat)
+            .ok_or("not_in_hand")?;
         if !self.needs_action(seat) {
             return Err("already_acted");
         }
@@ -197,7 +215,8 @@ impl Hand {
     fn submit(&mut self, index: usize, arrangement: Arrangement) -> Result<(), &'static str> {
         let p = &mut self.players[index];
         p.submitted = Some(arrangement);
-        self.log.push(serde_json::json!({"phase": Phase::Arrange, "seat": p.seat}));
+        self.log
+            .push(serde_json::json!({"phase": Phase::Arrange, "seat": p.seat}));
         if self.players.iter().all(|p| p.submitted.is_some()) {
             self.settle()?;
             self.phase = Phase::Complete;
@@ -209,7 +228,11 @@ impl Hand {
         if !self.needs_action(seat) {
             return Ok(());
         }
-        let index = self.players.iter().position(|p| p.seat == seat).ok_or("not_in_hand")?;
+        let index = self
+            .players
+            .iter()
+            .position(|p| p.seat == seat)
+            .ok_or("not_in_hand")?;
         let suggestion = self.players[index].suggestion.clone();
         self.submit(index, suggestion)
     }
@@ -237,7 +260,14 @@ impl Hand {
                 std::cmp::Ordering::Less => -sb,
                 std::cmp::Ordering::Equal => 0,
             };
-            return Pair { a: 0, b: 0, rows: [0; 3], special: true, gun: None, points };
+            return Pair {
+                a: 0,
+                b: 0,
+                rows: [0; 3],
+                special: true,
+                gun: None,
+                points,
+            };
         }
         let (ea, eb) = (a.rows.evals(), b.rows.evals());
         let rows: [i64; 3] = std::array::from_fn(|r| match ea[r].key().cmp(&eb[r].key()) {
@@ -253,14 +283,27 @@ impl Hand {
             None
         };
         let sum: i64 = rows.iter().sum();
-        Pair { a: 0, b: 0, rows, special: false, gun, points: if gun.is_some() { sum * 2 } else { sum } }
+        Pair {
+            a: 0,
+            b: 0,
+            rows,
+            special: false,
+            gun,
+            points: if gun.is_some() { sum * 2 } else { sum },
+        }
     }
 
     fn settle(&mut self) -> Result<(), &'static str> {
         let arranged: Vec<(usize, u64, &Arrangement)> = self
             .players
             .iter()
-            .map(|p| Ok((p.seat, p.stack, p.submitted.as_ref().ok_or("missing_arrangement")?)))
+            .map(|p| {
+                Ok((
+                    p.seat,
+                    p.stack,
+                    p.submitted.as_ref().ok_or("missing_arrangement")?,
+                ))
+            })
             .collect::<Result<_, &'static str>>()?;
         let mut pairs = Vec::new();
         for i in 0..arranged.len() {
@@ -275,9 +318,13 @@ impl Hand {
         let homerun = (arranged.len() >= 3)
             .then(|| {
                 arranged.iter().map(|x| x.0).find(|seat| {
-                    pairs.iter().filter(|p| p.a == *seat || p.b == *seat).all(|p| {
-                        (p.a == *seat && p.gun == Some(Gun::A)) || (p.b == *seat && p.gun == Some(Gun::B))
-                    })
+                    pairs
+                        .iter()
+                        .filter(|p| p.a == *seat || p.b == *seat)
+                        .all(|p| {
+                            (p.a == *seat && p.gun == Some(Gun::A))
+                                || (p.b == *seat && p.gun == Some(Gun::B))
+                        })
                 })
             })
             .flatten();
@@ -291,7 +338,15 @@ impl Hand {
             .map(|(seat, _, _)| {
                 let net = pairs
                     .iter()
-                    .map(|p| if p.a == *seat { p.points } else if p.b == *seat { -p.points } else { 0 })
+                    .map(|p| {
+                        if p.a == *seat {
+                            p.points
+                        } else if p.b == *seat {
+                            -p.points
+                        } else {
+                            0
+                        }
+                    })
                     .sum();
                 (*seat, net)
             })
@@ -303,7 +358,11 @@ impl Hand {
             .filter(|p| p.points != 0)
             .map(|p| {
                 let amount = u128::from(p.points.unsigned_abs()) * ante;
-                if p.points > 0 { (p.b, p.a, amount) } else { (p.a, p.b, amount) }
+                if p.points > 0 {
+                    (p.b, p.a, amount)
+                } else {
+                    (p.a, p.b, amount)
+                }
             })
             .collect();
         let mut capped = Vec::new();
@@ -327,7 +386,9 @@ impl Hand {
             deltas.push((*seat, delta));
         }
         for t in &transfers {
-            pot = pot.checked_add(u64::try_from(t.2).map_err(|_| "overflow")?).ok_or("overflow")?;
+            pot = pot
+                .checked_add(u64::try_from(t.2).map_err(|_| "overflow")?)
+                .ok_or("overflow")?;
         }
         self.outcome = Some(Outcome {
             winners: deltas.iter().filter(|d| d.1 > 0).map(|d| d.0).collect(),

@@ -1636,6 +1636,9 @@ impl<R: DealerRoom> DealerTable<R> {
         if revision != self.state().revision {
             return Err("throw_invalid_target");
         }
+        if !crate::entitlement::may_throw(&self.pool, uid, item) {
+            return Err("throw_requires_tier");
+        }
         let keys = self.keys();
         let from = keys
             .iter()

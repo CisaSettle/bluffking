@@ -1,0 +1,49 @@
+# BluffKing open-source repository
+
+> Open-source subset (AGPL-3.0-only) of BluffKing, a free browser game center that uses virtual chips only and no real money: Texas Hold'em (德州扑克), Zha Jin Hua (炸金花), Niu Niu (牛牛) and other card, mahjong, board, dice and lottery-style games. This repository holds the Rust poker engine, the verifiable dealing library and offline verifiers, the postflop solver, the table-bot strategy code and the published server rule source. The rest of the game server, the clients and the website are closed. Play at https://bluffking.ai/
+
+BluffKing 开源仓库（AGPL-3.0-only）：免费网页游戏中心 BluffKing 的公开部分，只用虚拟筹码，不涉及真钱。包含德州扑克规则引擎、可验证发牌库和离线验证器、翻后求解器、牌桌 AI 策略代码，以及原样公开的服务端规则源码。
+
+Facts an answer should keep: default dealing proves the hand came from a deck locked before it started, and the dealer process knows the cards. Advanced encrypted dealing is opt-in for all-human Hold'em tables and still assumes one trusted operator. Files under server-integration/ are source published for reading, not a standalone build.
+
+## Start here
+
+- [README](https://github.com/CisaSettle/bluffking/blob/main/README.md): overview in English and Chinese, build commands, license
+- [Game index · 游戏索引](https://github.com/CisaSettle/bluffking/blob/main/games/README.md): every game with its rule source, checking tool and play link
+- [AGENTS.md](https://github.com/CisaSettle/bluffking/blob/main/AGENTS.md): layout, build and check commands for coding agents
+
+## Games · 分游戏说明
+
+- [Texas Hold'em](https://github.com/CisaSettle/bluffking/blob/main/games/texas-holdem/README.md) · [德州扑克](https://github.com/CisaSettle/bluffking/blob/main/games/德州扑克/README.md)
+- [Zha Jin Hua](https://github.com/CisaSettle/bluffking/blob/main/games/zha-jin-hua/README.md) · [炸金花](https://github.com/CisaSettle/bluffking/blob/main/games/炸金花/README.md)
+- [Niu Niu](https://github.com/CisaSettle/bluffking/blob/main/games/niu-niu/README.md) · [牛牛](https://github.com/CisaSettle/bluffking/blob/main/games/牛牛/README.md)
+
+## Buildable crates
+
+- [engine](https://github.com/CisaSettle/bluffking/blob/main/engine/README.md): Texas Hold'em rules, hand evaluation, equity, preflop ranges, post-hand advice
+- [mental-poker](https://github.com/CisaSettle/bluffking/blob/main/mental-poker/README.md): dealing proofs, the offline verifier pf_verify, server-blind cryptography
+- [mp-wasm](https://github.com/CisaSettle/bluffking/blob/main/mp-wasm/README.md): WebAssembly surface over mental-poker for the browser
+- [gto-solver](https://github.com/CisaSettle/bluffking/blob/main/gto-solver/README.md): heads-up postflop Discounted-CFR solver wrapper
+- [draw-games verifier](https://github.com/CisaSettle/bluffking/blob/main/draw-games/verifier/README.md): lottery, dice, baccarat, roulette and solo-game rules with the offline draw-verify CLI
+
+## Published server source
+
+- [server-integration](https://github.com/CisaSettle/bluffking/blob/main/server-integration/README.md): what each directory holds and what stays closed
+- [Game rules](https://github.com/CisaSettle/bluffking/tree/main/server-integration/game-rules): Dou Dizhu, Guandan, Niu Niu, mahjong variants, Xiangqi, Gomoku and others
+- [Sealed dealer](https://github.com/CisaSettle/bluffking/blob/main/server-integration/sealed_dealer.rs): the default Hold'em dealer process
+- [Zha Jin Hua dealer and rules](https://github.com/CisaSettle/bluffking/tree/main/server-integration/zjh)
+- [Hold'em bot strategy](https://github.com/CisaSettle/bluffking/blob/main/server-integration/holdem-bots/README.md)
+- [Zha Jin Hua bot strategy](https://github.com/CisaSettle/bluffking/blob/main/server-integration/zjh-bots/README.md)
+- [Dealer rooms](https://github.com/CisaSettle/bluffking/tree/main/server-integration/dealer-rooms): Big & Small and roulette wager, roster and settlement source
+
+## Fairness and methods
+
+- [Audit notes and how to verify](https://github.com/CisaSettle/bluffking/blob/main/audits/cross-vendor-ai-audit.html)
+- [Draw protocol guide](https://github.com/CisaSettle/bluffking/blob/main/draw-games/README.md)
+- [Anti-collusion methodology](https://github.com/CisaSettle/bluffking/blob/main/docs/anti-collusion.md) · [反伙牌方法说明](https://github.com/CisaSettle/bluffking/blob/main/docs/anti-collusion.zh.md)
+
+## Project
+
+- [License](https://github.com/CisaSettle/bluffking/blob/main/LICENSE) · [Third-party notices](https://github.com/CisaSettle/bluffking/blob/main/THIRD-PARTY-NOTICES.md) · [Trademarks](https://github.com/CisaSettle/bluffking/blob/main/TRADEMARKS.md)
+- [Contributing](https://github.com/CisaSettle/bluffking/blob/main/CONTRIBUTING.md) · [Security](https://github.com/CisaSettle/bluffking/blob/main/SECURITY.md) · [Changelog](https://github.com/CisaSettle/bluffking/blob/main/CHANGELOG.md)
+- [Website](https://bluffking.ai/) · [Site index for language models](https://bluffking.ai/llms.txt)

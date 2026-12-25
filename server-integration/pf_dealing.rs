@@ -109,21 +109,81 @@ pub fn os_random_32() -> [u8; 32] {
 /// records it here and retires it on exit. Per connection, so a stale tab
 /// that never announced is never waited for, and an announcement that arrives
 /// mid-hand is not lost.
-fn capable_conns() -> &'static dashmap::DashMap<u64, ()> {
-    static CONNS: std::sync::OnceLock<dashmap::DashMap<u64, ()>> = std::sync::OnceLock::new();
+///
+/// A connection that lets a whole seed round pass unanswered (a frozen page, a
+/// dead link not yet noticed, a link slower than the deadline) becomes
+/// stalled. The table no longer waits for it, so it costs one deadline instead
+/// of one per hand. Each later hand still sends it the commit as a probe, and
+/// it is awaited again once its commitment for a probed hand arrives within a
+/// deadline of that probe. Other frames do not count, nor does the late burst
+/// of a page that just woke up: it answers the next probe in time instead.
+#[derive(Clone, Copy, Default)]
+struct SeedConn {
+    stalled: bool,
+    probe: Option<(Uuid, Instant)>,
+}
+
+fn capable_conns() -> &'static dashmap::DashMap<u64, SeedConn> {
+    static CONNS: std::sync::OnceLock<dashmap::DashMap<u64, SeedConn>> = std::sync::OnceLock::new();
     CONNS.get_or_init(dashmap::DashMap::new)
 }
 
 pub fn mark_capable_connection(conn_id: u64) {
-    capable_conns().insert(conn_id, ());
+    capable_conns().entry(conn_id).or_default();
 }
 
 pub fn forget_connection(conn_id: u64) {
     capable_conns().remove(&conn_id);
 }
 
+/// Announced and answering: the seed rounds wait for it.
 pub fn connection_capable(conn_id: u64) -> bool {
-    capable_conns().contains_key(&conn_id)
+    capable_conns().get(&conn_id).is_some_and(|c| !c.stalled)
+}
+
+/// Announced but stalled: its input is taken when it arrives in time and is
+/// never waited for.
+pub fn connection_stalled(conn_id: u64) -> bool {
+    capable_conns().get(&conn_id).is_some_and(|c| c.stalled)
+}
+
+/// The connection left a seed round unanswered until its deadline.
+pub fn mark_connection_stalled(conn_id: u64) {
+    if let Some(mut conn) = capable_conns().get_mut(&conn_id) {
+        if !conn.stalled {
+            info!(conn_id, "seed_exchange_connection_stalled");
+        }
+        *conn = SeedConn {
+            stalled: true,
+            probe: None,
+        };
+    }
+}
+
+/// `hand_id`'s commit was just sent to this stalled connection.
+pub fn probe_stalled_connection(conn_id: u64, hand_id: Uuid) {
+    if let Some(mut conn) = capable_conns().get_mut(&conn_id) {
+        if conn.stalled {
+            conn.probe = Some((hand_id, Instant::now()));
+        }
+    }
+}
+
+/// The connection sent its commitment for `hand_id`. In time after that hand's
+/// probe, it shows the page answers again.
+pub fn note_seed_commitment(conn_id: u64, hand_id: &str) {
+    let answered = capable_conns().get(&conn_id).is_some_and(|c| {
+        c.stalled
+            && c.probe.is_some_and(|(probed, at)| {
+                at.elapsed() <= PF_SEED_DEADLINE && hand_id.parse() == Ok(probed)
+            })
+    });
+    if answered {
+        if let Some(mut conn) = capable_conns().get_mut(&conn_id) {
+            *conn = SeedConn::default();
+            info!(conn_id, "seed_exchange_connection_recovered");
+        }
+    }
 }
 
 /// `ds_hash("pf:client-seed-commit:v1", [client_seed, hand_id, [seat]])` —
@@ -217,6 +277,9 @@ pub struct SeedExchange {
     hand_id: Uuid,
     hand_id_str: String,
     seat_of_user: HashMap<Uuid, u8>,
+    /// Dealt players on a stalled connection: their input counts when it
+    /// arrives while its round is open, and no round waits for it.
+    unawaited: HashMap<Uuid, u8>,
     inputs: SeedInputs,
     /// Seats whose player is leaving during the window: no longer awaited.
     released: HashSet<u8>,
@@ -230,18 +293,54 @@ impl SeedExchange {
             hand_id,
             hand_id_str: hand_id.to_string(),
             seat_of_user,
+            unawaited: HashMap::new(),
             inputs: SeedInputs::default(),
             released: HashSet::new(),
             revealing: false,
         }
     }
 
+    /// Also take input from these players without waiting for it.
+    pub fn with_unawaited(mut self, unawaited: HashMap<Uuid, u8>) -> Self {
+        self.unawaited = unawaited;
+        self
+    }
+
+    fn seat(&self, user: &Uuid) -> Option<u8> {
+        self.seat_of_user
+            .get(user)
+            .or_else(|| self.unawaited.get(user))
+            .copied()
+    }
+
     /// Stop waiting for a departing player's seed: their leave folds the seat
     /// out right after the window, so the deal must not wait on them. A commitment already published stays and is
     /// recorded as withheld; later frames from them are rejected.
     pub fn release(&mut self, user: Uuid) {
-        if let Some(seat) = self.seat_of_user.remove(&user) {
+        let seat = self.seat_of_user.remove(&user);
+        if let Some(seat) = seat.or(self.unawaited.remove(&user)) {
             self.released.insert(seat);
+        }
+    }
+
+    /// Players the current round waited for whose input has not arrived: in
+    /// the commit round the awaited ones, in the reveal round every seat that
+    /// committed.
+    pub fn silent_users(&self) -> Vec<Uuid> {
+        let all = self.seat_of_user.iter().chain(&self.unawaited);
+        if self.revealing {
+            all.filter(|(_, seat)| {
+                self.inputs.commitments.contains_key(*seat)
+                    && !self.inputs.client_seeds.contains_key(*seat)
+            })
+            .map(|(user, _)| *user)
+            .collect()
+        } else {
+            self.seat_of_user
+                .iter()
+                .filter(|(_, seat)| !self.inputs.commitments.contains_key(*seat))
+                .map(|(user, _)| *user)
+                .collect()
         }
     }
 
@@ -259,8 +358,7 @@ impl SeedExchange {
                 seed_hash,
                 sender_user_id,
             } if !self.revealing && *hand_id == self.hand_id_str => {
-                if let (Some(&seat), Some(hash)) =
-                    (self.seat_of_user.get(sender_user_id), decode_32(seed_hash))
+                if let (Some(seat), Some(hash)) = (self.seat(sender_user_id), decode_32(seed_hash))
                 {
                     self.inputs.submit(self.hand_id, seat, hash, false);
                 }
@@ -270,10 +368,9 @@ impl SeedExchange {
                 client_seed,
                 sender_user_id,
             } if self.revealing && *hand_id == self.hand_id_str => {
-                if let (Some(&seat), Some(seed)) = (
-                    self.seat_of_user.get(sender_user_id),
-                    decode_32(client_seed),
-                ) {
+                if let (Some(seat), Some(seed)) =
+                    (self.seat(sender_user_id), decode_32(client_seed))
+                {
                     self.inputs.submit(self.hand_id, seat, seed, true);
                 }
             }

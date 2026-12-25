@@ -376,19 +376,31 @@ mod tests {
         ]);
         let of = |a, b| class(hole(a, b), &dry);
         assert_eq!(
-            of(card(Rank::Queen, Suit::Hearts), card(Rank::Jack, Suit::Hearts)),
+            of(
+                card(Rank::Queen, Suit::Hearts),
+                card(Rank::Jack, Suit::Hearts)
+            ),
             Some(Class::NoHand)
         );
         assert_eq!(
-            of(card(Rank::Eight, Suit::Hearts), card(Rank::Seven, Suit::Hearts)),
+            of(
+                card(Rank::Eight, Suit::Hearts),
+                card(Rank::Seven, Suit::Hearts)
+            ),
             Some(Class::LowPair)
         );
         assert_eq!(
-            of(card(Rank::Nine, Suit::Hearts), card(Rank::Nine, Suit::Clubs)),
+            of(
+                card(Rank::Nine, Suit::Hearts),
+                card(Rank::Nine, Suit::Clubs)
+            ),
             Some(Class::LowPair)
         );
         assert_eq!(
-            of(card(Rank::King, Suit::Hearts), card(Rank::Jack, Suit::Hearts)),
+            of(
+                card(Rank::King, Suit::Hearts),
+                card(Rank::Jack, Suit::Hearts)
+            ),
             Some(Class::TopPair)
         );
         assert_eq!(
@@ -397,11 +409,17 @@ mod tests {
         );
         // Two pair and a set are left to the line reads.
         assert_eq!(
-            of(card(Rank::King, Suit::Hearts), card(Rank::Eight, Suit::Hearts)),
+            of(
+                card(Rank::King, Suit::Hearts),
+                card(Rank::Eight, Suit::Hearts)
+            ),
             None
         );
         assert_eq!(
-            of(card(Rank::Three, Suit::Hearts), card(Rank::Three, Suit::Diamonds)),
+            of(
+                card(Rank::Three, Suit::Hearts),
+                card(Rank::Three, Suit::Diamonds)
+            ),
             None
         );
         // A backdoor draw changes nothing; a pair with a flush draw is left
@@ -413,14 +431,20 @@ mod tests {
         ]);
         assert_eq!(
             class(
-                hole(card(Rank::Ace, Suit::Spades), card(Rank::Eight, Suit::Hearts)),
+                hole(
+                    card(Rank::Ace, Suit::Spades),
+                    card(Rank::Eight, Suit::Hearts)
+                ),
                 &wet
             ),
             Some(Class::LowPair)
         );
         assert_eq!(
             class(
-                hole(card(Rank::Eight, Suit::Hearts), card(Rank::Two, Suit::Spades)),
+                hole(
+                    card(Rank::Eight, Suit::Hearts),
+                    card(Rank::Two, Suit::Spades)
+                ),
                 &board([
                     card(Rank::King, Suit::Spades),
                     card(Rank::Eight, Suit::Spades),

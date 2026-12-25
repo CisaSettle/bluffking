@@ -5,6 +5,24 @@ postflop solver endpoint, provided so the AGPL §13 "Corresponding Source" offer
 covers the *whole combined work reached over the network* (ADR-072 §3a), not
 just the library.
 
+## Directory map · 目录一览
+
+| Path | Contents | 内容 |
+|---|---|---|
+| [`game-rules/`](game-rules/) | Rules, hand evaluation and state machines for the card, mahjong and board games | 牌类、麻将和棋类的规则、牌型判定和牌局状态机 |
+| [`zjh/`](zjh/) | Zha Jin Hua rules, hand state machine and dealing proof | 炸金花规则、牌局状态机和发牌证明 |
+| [`sealed_dealer.rs`](sealed_dealer.rs) · [`sealed_dealer/`](sealed_dealer/) | The default Hold'em dealer process | 德州扑克默认发牌进程 |
+| [`pf_dealing.rs`](pf_dealing.rs) · [`card_proofs.rs`](card_proofs.rs) | Player-seed exchange and deck proofs shared by card games | 牌类共用的玩家种子交换和牌堆证明 |
+| [`holdem-bots/`](holdem-bots/) | Texas Hold'em bot strategy and frozen policies | 德州扑克 AI 策略和策略数据 |
+| [`zjh-bots/`](zjh-bots/) | Zha Jin Hua bot strategy and self-play rig | 炸金花 AI 策略和自对弈程序 |
+| [`dealer-rooms/`](dealer-rooms/) | Big & Small and roulette rooms: wagers, roster, draw, settlement, signed evidence | 押大小和轮盘房间：下注、名单、开奖、结算和签名证据 |
+| [`solo/`](solo/) | Solo game flow and solo roulette | 单人游戏流程和单人轮盘 |
+| [`baccarat/`](baccarat/) · [`blackjack/`](blackjack/) · [`tenhalf/`](tenhalf/) | Rules for Baccarat, Blackjack and Ten and a Half | 百家乐、21点和十点半的规则 |
+| [`gto_solve.rs`](gto_solve.rs) | The deployed solver endpoint | 线上求解器接口 |
+| `texas-h5-Cargo.toml` · `texas-h5-Cargo.lock` | The exact build inputs of the deployed solver | 线上求解器的确切构建输入 |
+
+To find one game, use the [game index](../games/). 按游戏查找见[游戏索引](../games/)。
+
 ## Game rules
 
 `game-rules/` contains the exact source for board moves, card ranking,

@@ -1727,7 +1727,9 @@ mod premium_bounty_tests {
         assert!(hand.apply_host_insurance(&mut result, contract(Street::River, 0, 5, 40)));
         assert_eq!(result.final_stacks[&1], before[&1] + 35);
         assert_eq!(result.final_stacks[&2], before[&2]);
-        assert!(!result.final_stacks.contains_key(&HostInsurance::SYSTEM.inner()));
+        assert!(!result
+            .final_stacks
+            .contains_key(&HostInsurance::SYSTEM.inner()));
         assert_eq!(result.host_insurance[0].host_topup, 0);
         assert_eq!(result.host_insurance[0].system_net(), -35);
         // A miss costs the buyer the premium.

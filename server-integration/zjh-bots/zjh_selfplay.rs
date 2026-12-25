@@ -75,7 +75,10 @@ impl Strength {
         for a in 0..deck.len() {
             for b in a + 1..deck.len() {
                 for c in b + 1..deck.len() {
-                    sorted.push(key(&rules::evaluate_with(&[deck[a], deck[b], deck[c]], wild)));
+                    sorted.push(key(&rules::evaluate_with(
+                        &[deck[a], deck[b], deck[c]],
+                        wild,
+                    )));
                 }
             }
         }
@@ -135,7 +138,11 @@ fn seen(hand: &Hand) -> Seen {
 fn info(hand: &Hand, strength: &Strength) -> u32 {
     let me = hand.participant(HERO).unwrap();
     let s = seen(hand);
-    let own = if me.looked { strength.bucket(&me.value) } else { 0 };
+    let own = if me.looked {
+        strength.bucket(&me.value)
+    } else {
+        0
+    };
     let round = if hand.round <= 1 {
         0
     } else if hand.round >= hand.cfg.max_rounds {

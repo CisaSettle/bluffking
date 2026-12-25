@@ -335,7 +335,10 @@ fn observe_raise_rates(hand: &Hand, humans: &[(usize, uuid::Uuid)], beans: bool)
                 | LogEntry::Raise { seat: s, .. }
                     if *s == seat && looked && first.is_none() =>
                 {
-                    first = Some((level < max_looked_level, matches!(entry, LogEntry::Fold { .. })));
+                    first = Some((
+                        level < max_looked_level,
+                        matches!(entry, LogEntry::Fold { .. }),
+                    ));
                 }
                 _ => {}
             }
@@ -917,15 +920,17 @@ fn blind_values(v: &View, call_cost: u64) -> (f64, f64) {
     let looked_cost = (v.level * v.look_mult).min(v.bet_cap) as f64;
     let blind_seats = v.opponents.iter().filter(|o| !o.looked).count();
     let looked_seats = || v.opponents.iter().filter(|o| o.looked);
-    let unseen: f64 = looked_seats().map(|o| o.signal.unseen()).product::<f64>()
-        / (blind_seats + 1) as f64;
+    let unseen: f64 =
+        looked_seats().map(|o| o.signal.unseen()).product::<f64>() / (blind_seats + 1) as f64;
     let blind = unseen * (pot + blind_cost) - blind_cost;
     const STEPS: usize = 20;
     let looked = (0..STEPS)
         .map(|i| {
             let x = (i as f64 + 0.5) / STEPS as f64;
             let win = x.powi(blind_seats as i32)
-                * looked_seats().map(|o| o.signal.beaten_by(x)).product::<f64>();
+                * looked_seats()
+                    .map(|o| o.signal.beaten_by(x))
+                    .product::<f64>();
             (win * (pot + looked_cost) - looked_cost).max(0.0)
         })
         .sum::<f64>()
@@ -1220,8 +1225,13 @@ fn raise_plan(
     let pot = v.pot as f64;
     // Only the levels a value raise lands on (rungs 0, 1 and 3 of
     // `RAISE_MULTS`, see `decide`), so a size never marks a bluff.
-    let sizes =
-        [RAISE_MULTS[0], RAISE_MULTS[1], RAISE_MULTS[3], BIG_RAISES[0]].map(|m| m * v.ante);
+    let sizes = [
+        RAISE_MULTS[0],
+        RAISE_MULTS[1],
+        RAISE_MULTS[3],
+        BIG_RAISES[0],
+    ]
+    .map(|m| m * v.ante);
     let mut best: Option<(u64, f64)> = None;
     for option in legal
         .raises
@@ -1356,7 +1366,9 @@ pub fn decide<R: Rng + ?Sized>(
         // blind opponents alone, when the pot is under twice the level; with
         // a looked opponent credited with a strong range, almost always.
         let (blind, looked) = blind_values(&v, call_cost);
-        if blind <= 0.0 || looked > blind + temperament.blind_margin(v.opponents.len()) * v.pot as f64 {
+        if blind <= 0.0
+            || looked > blind + temperament.blind_margin(v.opponents.len()) * v.pot as f64
+        {
             return Decision::new(Action::Look, "blind_value_look");
         }
         // A small blind raise now and then. Pricing blind raises by fold

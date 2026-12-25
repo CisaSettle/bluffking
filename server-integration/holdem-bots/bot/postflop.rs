@@ -876,6 +876,21 @@ impl Default for RiverLean {
     }
 }
 
+/// The Shark is last to act on a river nobody has bet: a check ends the hand
+/// at showdown, so a hand that bets for value gains nothing by checking.
+///
+/// Prod 2026-12-18..22, every table with bots: heads-up and last to act the
+/// Sharks checked back 28% of the hands that beat 95% of random holdings and
+/// 40% of those that beat 85–95%; the checked hands won 97% and 94% of the
+/// showdowns, and the same hands' bets were called half the time and won
+/// 100% and 87% of those calls.
+pub(super) fn shark_closes_river(ctx: &DecisionContext<'_>) -> bool {
+    ctx.persona == BotPersona::Shark
+        && ctx.street == Street::River
+        && ctx.to_call.0 == 0
+        && ctx.table.closes_postflop_action(ctx.seat) == Some(true)
+}
+
 /// `thin_percentile`: lowest rank inside our own reach range at which a
 /// heads-up top pair bets thin ([`RIVER_THIN_VALUE_PERCENTILE`] unless the
 /// opponent's check capped its range); the small-size bluff budget follows
@@ -890,10 +905,18 @@ pub(super) fn river_polar_bet_with_frequency(
     // The bluff budget at each size follows the frequency of its own value
     // bets; a read of the opponent's folds scales it and adds value bets.
     let base = open_bet_freq(ctx, ctx.profile.third_barrel_pct, true);
-    let [thin_value_frequency, polar_value_frequency] = lean
-        .value
-        .map(|more| (base + (1.0 - base) * more.clamp(0.0, 1.0)).clamp(0.0, 1.0));
-    let [thin_frequency, polar_frequency] = lean.bluff.map(|scale| base * scale.max(0.0));
+    // Closing the action there is no checking range left to protect: the
+    // Shark's two pair or better always bets, and the bluffs at that size
+    // follow the value that really bets.
+    let polar_base = if shark_closes_river(ctx) { 1.0 } else { base };
+    let toward_one =
+        |base: f64, more: f64| (base + (1.0 - base) * more.clamp(0.0, 1.0)).clamp(0.0, 1.0);
+    let thin_value_frequency = toward_one(base, lean.value[0]);
+    let polar_value_frequency = toward_one(polar_base, lean.value[1]);
+    let [thin_frequency, polar_frequency] = [
+        base * lean.bluff[0].max(0.0),
+        polar_base * lean.bluff[1].max(0.0),
+    ];
     let polar_size = lean.polar_size;
     let thin_percentile = thin_percentile.clamp(0.0, 1.0);
     let heads_up = live_opponents(ctx) == 1;
@@ -1190,7 +1213,11 @@ pub(super) fn decide_river(ctx: &mut DecisionContext<'_>) -> PlayerAction {
 
     // First to act without the lead, or multiway: two pair+ for value.
     if made >= MadeHand::TwoPair && holds_value_hand(ctx, made) {
-        let p = open_bet_freq(ctx, ctx.profile.third_barrel_pct, true);
+        let p = if shark_closes_river(ctx) {
+            1.0
+        } else {
+            open_bet_freq(ctx, ctx.profile.third_barrel_pct, true)
+        };
         if ctx.rng.gen_bool(p) {
             return bet_pot_fraction(ctx, RIVER_THIN_SIZE);
         }

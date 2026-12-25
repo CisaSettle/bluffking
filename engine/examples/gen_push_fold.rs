@@ -84,8 +84,7 @@ fn jam_classes(eq: &EquityMatrix, combos: &[f64], stack: f64, behind: usize) -> 
         for (i, answer) in call_now.iter_mut().enumerate() {
             let posted = posted_behind(i, behind);
             let pot = 2.0 * stack + 1.5 - hero_posted - posted;
-            let need =
-                (stack - posted) / pot + OVERCALL_MARGIN * (behind - 1 - i) as f64;
+            let need = (stack - posted) / pot + OVERCALL_MARGIN * (behind - 1 - i) as f64;
             for (class, slot) in answer.iter_mut().enumerate() {
                 let e = equity_vs(eq, combos, class, &jam).unwrap_or(1.0);
                 *slot = f64::from(u8::from(e > need));

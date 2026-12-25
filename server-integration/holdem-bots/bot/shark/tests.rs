@@ -667,3 +667,44 @@ fn mushroom_commitment_requires_a_live_small_blind_and_a_future_street() {
     ctx.street = Street::River;
     assert_eq!(mushroom::committed_bettor(&ctx), None);
 }
+
+#[test]
+fn two_pair_always_bets_the_river_when_the_shark_closes_the_action() {
+    let board = board(["Ks", "9d", "5h", "3c", "2s"]);
+    let seats = [0, 1].map(|seat| SeatPublic {
+        seat,
+        stack: 200,
+        ..Default::default()
+    });
+    let bets = |dealer_seat: u8, three_way: bool| {
+        let third = SeatPublic {
+            seat: 2,
+            stack: 200,
+            ..Default::default()
+        };
+        let seats: Vec<SeatPublic> = seats
+            .iter()
+            .copied()
+            .chain(three_way.then_some(third))
+            .collect();
+        (0..200)
+            .filter(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut ctx = opening(&mut rng, &board, &seats);
+                ctx.table.dealer_seat = dealer_seat;
+                ctx.num_active = seats.len() as u8;
+                ctx.hole = HoleCards::new(parse_card("Kc").unwrap(), parse_card("9h").unwrap());
+                matches!(
+                    table_decision(&mut ctx, None).0,
+                    PlayerAction::Raise { .. } | PlayerAction::AllIn
+                )
+            })
+            .count()
+    };
+    // On the button nobody acts behind: a check is a showdown.
+    assert_eq!(bets(0, false), 200);
+    assert_eq!(bets(0, true), 200);
+    // First to act the checking range still needs strong hands.
+    let first = bets(1, false);
+    assert!((90..180).contains(&first), "{first}");
+}

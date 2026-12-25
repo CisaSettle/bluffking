@@ -96,7 +96,10 @@ pub(super) fn extra_open(ctx: &mut DecisionContext<'_>, model: &OpponentModel<'_
     // player who starts defending drops under the gate within a few hands and
     // each failed steal on the way costs 2 BB.
     let gain = 1.5 * f - 2.0 * (1.0 - f);
-    f > EXTRA_OPEN_GATE && ctx.rng.gen_bool((gain / 1.5).clamp(0.0, 1.0) * MOST_EXTRA_OPENS)
+    f > EXTRA_OPEN_GATE
+        && ctx
+            .rng
+            .gen_bool((gain / 1.5).clamp(0.0, 1.0) * MOST_EXTRA_OPENS)
 }
 
 /// Lower bound of the big blind's fold frequency above which sampled folds

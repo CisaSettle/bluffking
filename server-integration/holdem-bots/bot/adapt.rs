@@ -1483,8 +1483,8 @@ fn observe_preflop_answers(
                 continue;
             }
             if let Some(user) = user(g.player_id) {
-                let large = f64::from(raise.committed_to.0)
-                    > ISO_LARGE_BB * f64::from(big_blind.max(1));
+                let large =
+                    f64::from(raise.committed_to.0) > ISO_LARGE_BB * f64::from(big_blind.max(1));
                 observe(
                     if large { ISO_FOLD_LARGE } else { ISO_FOLD },
                     user,

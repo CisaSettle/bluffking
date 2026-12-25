@@ -211,7 +211,9 @@ fn three_straights(counts: &mut [u8; 15]) -> bool {
         ranks.iter().for_each(|r| counts[usize::from(*r)] += 1);
     }
     fn run(start: u8, len: u8) -> Vec<u8> {
-        (start..start + len).map(|r| if r == 1 { 14 } else { r }).collect()
+        (start..start + len)
+            .map(|r| if r == 1 { 14 } else { r })
+            .collect()
     }
     for f in 1..=12u8 {
         let front = run(f, 3);
@@ -308,13 +310,16 @@ pub fn best(cards: &[Card]) -> Rows {
         match mask.count_ones() {
             5 => {
                 let e = evaluate(&pick(mask));
-                let value = |row| (2.0 * win_chance(row, &e) - 1.0) * row_points(row, e.kind) as f64;
+                let value =
+                    |row| (2.0 * win_chance(row, &e) - 1.0) * row_points(row, e.kind) as f64;
                 five[usize::from(mask)] = Some((e.key(), value(1), value(2)));
             }
             3 => {
                 let e = evaluate(&pick(mask));
-                three[usize::from(mask)] =
-                    Some((e.key(), (2.0 * win_chance(0, &e) - 1.0) * row_points(0, e.kind) as f64));
+                three[usize::from(mask)] = Some((
+                    e.key(),
+                    (2.0 * win_chance(0, &e) - 1.0) * row_points(0, e.kind) as f64,
+                ));
             }
             _ => {}
         }
