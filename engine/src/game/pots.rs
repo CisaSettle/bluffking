@@ -867,10 +867,11 @@ impl GameHand {
             return false;
         };
         if buyer == host
-            || result
-                .host_insurance
-                .iter()
-                .any(|old| old.street == insurance.street && old.pot_index == insurance.pot_index)
+            || result.host_insurance.iter().any(|old| {
+                old.street == insurance.street
+                    && old.pot_index == insurance.pot_index
+                    && old.secondary == insurance.secondary
+            })
             || insurance.premium == 0
         {
             return false;
@@ -1717,11 +1718,12 @@ mod premium_bounty_tests {
             host: HostInsurance::SYSTEM,
             buyer: PlayerId(1),
             outs: 4,
-            odds_tenths: 80,
+            odds_hundredths: 800,
             premium,
             payout,
             host_topup: 0,
             buyer_topup: 0,
+            secondary: false,
         };
         // A hit pays the buyer from outside the table.
         assert!(hand.apply_host_insurance(&mut result, contract(Street::River, 0, 5, 40)));
@@ -1749,11 +1751,12 @@ mod premium_bounty_tests {
             host: PlayerId(2),
             buyer: PlayerId(1),
             outs: 4,
-            odds_tenths: 80,
+            odds_hundredths: 800,
             premium: 5,
             payout: 40,
             host_topup: 0,
             buyer_topup: 0,
+            secondary: false,
         };
 
         assert!(hand.apply_host_insurance(&mut result, contract));
@@ -1780,16 +1783,17 @@ mod premium_bounty_tests {
             host: PlayerId(2),
             buyer: PlayerId(1),
             outs: 6,
-            odds_tenths: 50,
+            odds_hundredths: 500,
             premium: 10,
             payout: 0,
             host_topup: 0,
             buyer_topup: 0,
+            secondary: false,
         };
         let renewal = HostInsurance {
             street: Street::River,
             outs: 20,
-            odds_tenths: 5,
+            odds_hundredths: 50,
             premium: 20,
             payout: 10,
             ..turn
@@ -1823,11 +1827,12 @@ mod premium_bounty_tests {
                 host: PlayerId(2),
                 buyer: PlayerId(1),
                 outs: 12,
-                odds_tenths: 20,
+                odds_hundredths: 200,
                 premium: 50,
                 payout: 0,
                 host_topup: 0,
                 buyer_topup: 0,
+                secondary: false,
             },
         ));
         assert_eq!(result.final_stacks, HashMap::from([(1, 0), (2, 95)]));

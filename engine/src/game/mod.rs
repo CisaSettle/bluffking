@@ -265,7 +265,7 @@ pub struct HostInsurance {
     pub host: PlayerId,
     pub buyer: PlayerId,
     pub outs: u8,
-    pub odds_tenths: u16,
+    pub odds_hundredths: u16,
     pub premium: u32,
     /// Actual gross payout. Zero when the river did not hit.
     pub payout: u32,
@@ -273,6 +273,10 @@ pub struct HostInsurance {
     pub host_topup: u32,
     /// Automatic funding for a premium that exceeds the buyer's net payout.
     pub buyer_topup: u32,
+    /// The forced small contract on the outs the buyer excluded from the
+    /// main one. It pays back the main premium.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secondary: bool,
 }
 
 impl HostInsurance {

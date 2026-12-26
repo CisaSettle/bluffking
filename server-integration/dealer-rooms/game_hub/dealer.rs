@@ -601,6 +601,10 @@ pub struct DealerOptions {
     /// Baccarat pair side bets. Omitted means enabled at a Baccarat table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_bets: Option<bool>,
+    /// A public 金豆 table of the 大厅 ([`super::public_tables`]): strangers
+    /// are seated by the lobby. Never accepted from the create API.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_matchmaking: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -1303,7 +1307,8 @@ impl<R: DealerRoom> DealerTable<R> {
         }
         let hand =
             (self.beans() && !deltas.is_empty()).then(|| crate::card_settlement::HandRecord {
-                private_room: true,
+                // A 大厅 public table seats strangers: its rounds are not private-room play.
+                private_room: self.private_room(),
                 session_id: Some(self.state().history_session_id),
                 id: round.round_id,
                 room_code: self.saved.code.clone(),
@@ -1833,6 +1838,7 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
     fn options_valid(opts: &DealerOptions) -> bool {
         (opts.pair_bets.is_none() || R::GAME == "baccarat")
             && (!opts.solo || (R::SOLO_PRACTICE && opts.bots == 0 && !opts.beans))
+            && (!opts.public_matchmaking || (opts.beans && !opts.solo && opts.bots == 0))
     }
 
     fn open(
@@ -1981,6 +1987,39 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
     }
     fn expired(&self) -> bool {
         self.state().clock.expired(now_ms())
+    }
+    fn private_room(&self) -> bool {
+        !self.saved.opts.public_matchmaking
+    }
+    fn public_table(&self) -> Option<super::public_tables::Summary> {
+        if !self.saved.opts.public_matchmaking
+            || self.closing
+            || self.expired()
+            || !self.cp.healthy()
+        {
+            return None;
+        }
+        let seated: Vec<_> = self
+            .saved
+            .seats
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i as u8, s.as_ref()?.user_id())))
+            .collect();
+        Some(super::public_tables::Summary {
+            standard_rules: true,
+            game: R::GAME,
+            code: self.saved.code.clone(),
+            seats_total: self.saved.seats.len(),
+            seats_active: seated.iter().filter(|(_, user)| user.is_some()).count(),
+            seated,
+            seats: Vec::new(),
+            ante: R::MIN_STAKE as u64,
+            buy_in: R::MIN_STAKE as u64,
+            hands_played: (self.state().round_no - 1).clamp(0, u32::MAX as i64) as u32,
+            expires_at_ms: self.state().clock.expires_at_ms,
+            is_mine: false,
+        })
     }
     async fn prepare_idle_close(&mut self) -> bool {
         !self.in_play() && self.journal_void("room_closed", now_ms()).await
@@ -2167,7 +2206,7 @@ impl<R: DealerRoom> super::handlers::CreateRoom for DealerTable<R> {
         &mut opts.duration_secs
     }
     fn precheck(opts: &DealerOptions) -> Option<RoomError> {
-        (!Self::options_valid(opts)).then_some(RoomError::InvalidOptions)
+        (opts.public_matchmaking || !Self::options_valid(opts)).then_some(RoomError::InvalidOptions)
     }
     /// A gold-bean host needs beans for the smallest wager.
     async fn admit(pool: &PgPool, user_id: Uuid, opts: &DealerOptions) -> Result<(), Response> {
@@ -2505,6 +2544,31 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn public_dealer_table_is_a_bot_free_bean_room_the_create_api_refuses() {
+        use crate::game_hub::handlers::CreateRoom;
+        let public: DealerOptions =
+            serde_json::from_value(json!({"beans":true,"public_matchmaking":true})).unwrap();
+        assert!(DealerTable::<SicboRoom>::options_valid(&public));
+        assert_eq!(
+            DealerTable::<SicboRoom>::precheck(&public),
+            Some(RoomError::InvalidOptions)
+        );
+        for refused in [
+            json!({"public_matchmaking":true}),
+            json!({"beans":true,"bots":1,"public_matchmaking":true}),
+        ] {
+            let opts: DealerOptions = serde_json::from_value(refused).unwrap();
+            assert!(!DealerTable::<SicboRoom>::options_valid(&opts));
+        }
+        // A private room's checkpoint keeps its old shape.
+        let private: DealerOptions = serde_json::from_value(json!({"beans":true})).unwrap();
+        assert!(serde_json::to_value(private)
+            .unwrap()
+            .get("public_matchmaking")
+            .is_none());
     }
 
     #[test]

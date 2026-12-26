@@ -1315,7 +1315,7 @@ mod reenc_blinding_tests {
     #[test]
     fn reenc_proof_does_not_open_plaintext_combination() {
         let deck = crate::crypto_real::ec::canonical_starting_deck();
-        let input: Vec<Ct> = deck.iter().cloned().collect();
+        let input: Vec<Ct> = deck.to_vec();
         let n = input.len();
         let q = &Scalar::random(&mut OsRng) * GT;
         let h = *pedersen_h();

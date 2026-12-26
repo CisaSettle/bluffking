@@ -561,10 +561,10 @@ impl SealedHand {
                 .filter(|(i, _)| *i != leader)
                 .map(|(_, hole)| rank(hole, &board))
                 .max()?;
-            match opponent.cmp(&buyer) {
-                std::cmp::Ordering::Greater => outs.push(mental_poker::card_id::card_to_id(card)),
-                std::cmp::Ordering::Equal => has_chop = true,
-                std::cmp::Ordering::Less => (),
+            // A card that only ties the leader splits the pot: it is an out too.
+            if opponent >= buyer {
+                outs.push(mental_poker::card_id::card_to_id(card));
+                has_chop |= opponent == buyer;
             }
         }
         Some(InsuranceOuts {
@@ -1917,11 +1917,11 @@ mod insurance_tests {
     }
 
     #[test]
-    fn insurance_chop_is_excluded_and_public_third_hand_blocks_side_pot_outs() {
+    fn insurance_chop_is_an_out_and_public_third_hand_blocks_side_pot_outs() {
         let hand = turn(&["Ah", "Kh", "Ad", "Kd", "2s", "3h", "4d", "5c"]);
         let quote = hand.insurance_outs(&[0, 1], &[0, 1]).unwrap();
         assert!(quote.has_chop);
-        assert!(!quote.outs.contains(&id("Ac")));
+        assert!(quote.outs.contains(&id("Ac")));
         let hand = turn(&["6d", "8c", "2c", "9d", "Kc", "2h", "4s", "6c", "3c", "9s"]);
         let quote = hand.insurance_outs(&[0, 1], &[0, 1, 2]).unwrap();
         assert_eq!(quote.outs.len(), 7);
