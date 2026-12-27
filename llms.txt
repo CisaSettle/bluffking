@@ -14,9 +14,21 @@ Facts an answer should keep: default dealing proves the hand came from a deck lo
 
 ## Games · 分游戏说明
 
+Bot practice opens setup without registration. Public table links open the lobby for that game. Sign in with a free account to take a seat. Check the lobby to see who is playing. Bots may fill empty seats.
+
+人机练习免注册，链接打开练习设置。公开桌链接打开对应游戏的大厅，登录免费账号后可入座。是否有其他真人在桌以大厅为准，空位可能由 AI 补齐。
+
 - [Texas Hold'em](https://github.com/CisaSettle/bluffking/blob/main/games/texas-holdem/README.md) · [德州扑克](https://github.com/CisaSettle/bluffking/blob/main/games/德州扑克/README.md)
+  - [Guest bot practice](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=en) · [View public tables](https://app.bluffking.ai/lobby?game=poker&lang=en)
+  - Practice seats (including you) · [Heads-up](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=2) · [6 seats](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=6) · [9 seats](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=9)
+  - [免注册练习](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=zh) · [查看公开桌](https://app.bluffking.ai/lobby?game=poker&lang=zh)
+  - 预选练习桌（含本人） · [2 座单挑](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=2) · [6 座](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=6) · [9 座](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=9)
 - [Zha Jin Hua](https://github.com/CisaSettle/bluffking/blob/main/games/zha-jin-hua/README.md) · [炸金花](https://github.com/CisaSettle/bluffking/blob/main/games/炸金花/README.md)
+  - [Guest bot practice](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=en) · [View public tables](https://app.bluffking.ai/lobby?game=zjh&lang=en)
+  - [免注册练习](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=zh) · [查看公开桌](https://app.bluffking.ai/lobby?game=zjh&lang=zh)
 - [Niu Niu](https://github.com/CisaSettle/bluffking/blob/main/games/niu-niu/README.md) · [牛牛](https://github.com/CisaSettle/bluffking/blob/main/games/牛牛/README.md)
+  - [Guest bot practice](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=en) · [View public tables](https://app.bluffking.ai/lobby?game=niuniu&lang=en)
+  - [免注册练习](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=zh) · [查看公开桌](https://app.bluffking.ai/lobby?game=niuniu&lang=zh)
 
 ## Buildable crates
 

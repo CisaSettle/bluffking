@@ -7,7 +7,9 @@ BluffKing 德州扑克在手机或电脑浏览器里直接玩，不用下载。�
 ## 在线玩
 
 - [免注册和 AI 练习德州扑克](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=zh)：可选 1–8 个 AI 对手，人机牌桌默认显示胜率与底池赔率提示，打完可逐手复盘。
-- [规则说明、真人公开桌与好友房](https://bluffking.ai/zh/product/poker/)：注册免费账号后可进真人公开桌，或开 2–9 人好友桌，空位可由 AI 补齐。
+- 预选练习桌（含本人） · [2 座单挑](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=2) · [6 座](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=6) · [9 座](https://app.bluffking.ai/games/poker?lang=zh&mode=bot&currency=practice&seats=9)
+- [查看德州扑克公开桌](https://app.bluffking.ai/lobby?game=poker&lang=zh)。登录免费账号后可入座。是否有其他真人在桌以大厅为准，空位可能由 AI 补齐。
+- [规则和好友房说明](https://bluffking.ai/zh/product/poker/)。登录后可开 2–9 人好友桌，可让 AI 补齐空位。
 - [胜率、补牌和底池赔率计算器](https://bluffking.ai/zh/tools/)：不用登录。
 
 所有牌桌只用虚拟筹码。练习筹码和金豆没有现金价值，不能购买、充值或提现。

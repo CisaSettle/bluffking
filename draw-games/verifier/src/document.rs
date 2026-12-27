@@ -409,7 +409,10 @@ fn match_observed(proof: &Value, result: &Value, observed: Option<&Value>) -> Re
             "bet",
             "payout",
         ],
-        "slots" => &["request_id", "reels", "bet", "payout", "jackpot_bonus"],
+        "slots" if result.get("reels").is_some() => {
+            &["request_id", "reels", "bet", "payout", "jackpot_bonus"]
+        }
+        "slots" => &["request_id", "rules", "bet", "payout", "spins"],
         "claw" => &["request_id", "aim", "caught", "jackpot", "payout"],
         "2048" => &["request_id", "cost", "seed"],
         "call-fold" => &["request_id", "cost", "face", "reward"],

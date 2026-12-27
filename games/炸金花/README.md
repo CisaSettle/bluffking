@@ -7,7 +7,8 @@ BluffKing 炸金花（拼三张、扎金花）在手机或电脑浏览器里直�
 ## 在线玩
 
 - [免注册和 AI 练习炸金花](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=zh)：练习闷牌、看牌和比牌。
-- [规则说明、真人公开桌与好友房](https://bluffking.ai/zh/product/zjh/)：注册免费账号后可进真人公开桌，或开 2–10 人好友房。
+- [查看炸金花公开桌](https://app.bluffking.ai/lobby?game=zjh&lang=zh)。登录免费账号后可入座。是否有其他真人在桌以大厅为准，空位可能由 AI 补齐。
+- [规则和好友房说明](https://bluffking.ai/zh/product/zjh/)。登录后可开 2–10 人好友房。
 
 牌型大小：豹子 > 顺金 > 金花 > 顺子 > 对子 > 散牌。
 

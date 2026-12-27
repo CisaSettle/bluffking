@@ -7,7 +7,8 @@ BluffKing Zha Jin Hua (Chinese three-card poker, also called Golden Flower) runs
 ## Play
 
 - [Practise against AI as a guest](https://app.bluffking.ai/games/zjh?mode=bot&currency=practice&lang=en): blind bets, looking at your cards and comparisons.
-- [Rules, public tables and friend rooms](https://bluffking.ai/en/product/zjh/): a free account opens public tables with real players and 2–10 player friend rooms.
+- [View public Zha Jin Hua tables](https://app.bluffking.ai/lobby?game=zjh&lang=en). Sign in with a free account to take a seat. Check the lobby to see who is playing. Bots may fill empty seats.
+- [Rules and friend rooms](https://bluffking.ai/en/product/zjh/). Sign in to host a 2–10 player friend room.
 
 Hand order: three of a kind > straight flush > flush > straight > pair > high card.
 

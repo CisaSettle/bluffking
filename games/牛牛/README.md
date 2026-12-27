@@ -7,7 +7,8 @@ BluffKing 牛牛（斗牛、抢庄牛牛）在手机或电脑浏览器里直接�
 ## 在线玩
 
 - [免注册和 AI 练习牛牛](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=zh)：每人五张牌，三张凑成 10 的倍数，剩下两张算牛几。
-- [规则说明、真人公开桌与好友房](https://bluffking.ai/zh/product/niuniu/)：注册免费账号后可进真人公开桌，或开 2–6 人抢庄牛牛好友房。
+- [查看牛牛公开桌](https://app.bluffking.ai/lobby?game=niuniu&lang=zh)。登录免费账号后可入座。是否有其他真人在桌以大厅为准，空位可能由 AI 补齐。
+- [规则和好友房说明](https://bluffking.ai/zh/product/niuniu/)。登录后可开 2–6 人抢庄牛牛好友房。
 
 所有牌桌只用虚拟筹码。练习筹码和金豆没有现金价值，不能购买、充值或提现。
 

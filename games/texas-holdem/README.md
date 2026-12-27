@@ -7,7 +7,9 @@ BluffKing Texas Hold'em runs in a phone or desktop browser with no download. Thi
 ## Play
 
 - [Practise against AI as a guest](https://app.bluffking.ai/games/poker?mode=bot&currency=practice&lang=en): 1–8 AI opponents, equity and pot-odds hints on by default, and a hand-by-hand replay afterwards.
-- [Rules, public tables and friend tables](https://bluffking.ai/en/product/poker/): a free account opens public tables with real players and 2–9 seat friend tables where AI can fill empty seats.
+- Choose a practice table (including your seat) · [Heads-up](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=2) · [6 seats](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=6) · [9 seats](https://app.bluffking.ai/games/poker?lang=en&mode=bot&currency=practice&seats=9)
+- [View public Texas Hold'em tables](https://app.bluffking.ai/lobby?game=poker&lang=en). Sign in with a free account to take a seat. Check the lobby to see who is playing. Bots may fill empty seats.
+- [Rules and friend rooms](https://bluffking.ai/en/product/poker/). Sign in to host a 2–9 seat friend table with optional bots.
 - [Equity, outs and pot-odds calculators](https://bluffking.ai/en/tools/): no login.
 
 Every table uses virtual chips. Practice chips and gold beans have no cash value and cannot be bought, topped up or cashed out.

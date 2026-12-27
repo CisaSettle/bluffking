@@ -2158,6 +2158,8 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
                     self.fan_out(&payload, None);
                 }
             }
+            // Only card rooms offer the seat-card gift.
+            Cmd::Gift { .. } => {}
             // A fair-play lead about players at this table (a shared IP or
             // nearby devices) is posted like in every other room.
             Cmd::Notice {

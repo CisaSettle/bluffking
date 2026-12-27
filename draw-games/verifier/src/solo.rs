@@ -38,10 +38,16 @@ pub(crate) fn verify(proof: &Value) -> Result<Value, String> {
                 .map_err(|error| error.to_string())?;
             roulette::settle(&wagers, &mut entropy)?
         }
-        "slots" => slots::settle(
-            claimed["bet"].as_i64().ok_or("Missing slots stake")?,
-            &mut entropy,
-        )?,
+        "slots" => {
+            let bet = claimed["bet"].as_i64().ok_or("Missing slots stake")?;
+            // The three-reel game wrote no ruleset; `match_terms` holds the
+            // result to the ruleset saved before the draw.
+            match claimed.get("rules") {
+                None => slots::settle_classic(bet, &mut entropy)?,
+                Some(rules) if *rules == slots::RULES => slots::settle(bet, &mut entropy)?,
+                Some(_) => return Err("Unknown slots ruleset".into()),
+            }
+        }
         "fruit" => {
             let bet = serde_json::from_value(claimed["play"].clone())
                 .map_err(|error| error.to_string())?;
@@ -94,6 +100,9 @@ pub(crate) fn match_terms(proof: &Value, terms: &Value) -> Result<(), String> {
         Some(field) => proof["result"][field] != terms[field],
         None => false,
     };
+    // Absent on both sides for the three-reel game.
+    let mismatch =
+        mismatch || (proof["kind"] == "slots" && proof["result"]["rules"] != terms["rules"]);
     if proof["request_id"] != terms["request_id"] || mismatch {
         return Err("The draw differs from terms saved before play".into());
     }
@@ -155,6 +164,39 @@ mod tests {
             json!({"bet":1000}),
             json!({"bet":1000,"payout":0,"reels":[1,0,2],"jackpot_bonus":0}),
         );
+        let cascading = {
+            let (server_seed, client_seed) = ("00".repeat(32), "01".repeat(32));
+            let reveal = Reveal {
+                commitment: commit("slots", ID, &server_seed).unwrap(),
+                server_seed,
+                client_seed,
+            };
+            crate::slots::settle(50, &mut reveal.entropy().unwrap()).unwrap()
+        };
+        assert!(cascading["spins"][0]["grid"].is_string());
+        validate("slots", json!({"bet":50,"rules":2}), cascading.clone());
+        // A round saved under the cascading rules cannot be settled as a three-reel one.
+        {
+            let (server_seed, client_seed) = ("00".repeat(32), "01".repeat(32));
+            let commitment = commit("slots", ID, &server_seed).unwrap();
+            let reveal = Reveal {
+                commitment: commitment.clone(),
+                server_seed,
+                client_seed: client_seed.clone(),
+            };
+            let classic = crate::slots::settle_classic(10, &mut reveal.entropy().unwrap()).unwrap();
+            let bundle = |terms: Value, result: &Value| {
+                json!({
+                    "proof": {"kind":"slots", "request_id":ID, "reveal":reveal, "result":result},
+                    "receipt": {"protocol":"bluffking-receipt-v1", "commitment":commitment,
+                        "client_seed":client_seed, "terms":terms},
+                })
+            };
+            let saved = json!({"kind":"slots", "request_id":ID, "bet":10, "rules":2});
+            assert!(document::verify_document(&bundle(saved, &classic), None).is_err());
+            let legacy = json!({"kind":"slots", "request_id":ID, "bet":50});
+            assert!(document::verify_document(&bundle(legacy, &cascading), None).is_err());
+        }
         let guess = json!({"kind":"guess","side":"big","amount":5});
         validate(
             "fruit",

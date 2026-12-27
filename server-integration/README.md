@@ -190,7 +190,7 @@ an individual result or identify the binary running online.
 | --- | --- |
 | Baccarat / 百家乐 | [Rules](baccarat/rules.rs): eight-deck shuffle, burn, refill threshold, drawing tableau, hand result and payouts |
 | Roulette / 轮盘 | [Rules](../draw-games/verifier/src/roulette.rs): uniform pocket draw and payouts; [friend rooms](dealer-rooms/roulette/room.rs) and [solo play](solo/roulette.rs) |
-| Slots / 老虎机 | [Rules](../draw-games/verifier/src/slots.rs): reel draws, paytable and jackpot |
+| Slots / 老虎机 | [Rules](../draw-games/verifier/src/slots.rs): cell draws, cascades, free spins and paytable |
 | Fruit Machine / 水果机 | [Rules](../draw-games/verifier/src/fruit.rs): weighted stops, bonus lights, double and payouts |
 | Claw Machine / 抓娃娃 | [Rules](../draw-games/verifier/src/claw.rs): catch radius, catch chance and prizes |
 | Call/Fold, Lucky Draw, 2048 / 跟弃、幸运抽奖、2048 | [Draws and rewards](solo/casual.rs), [2048 board replay](../draw-games/verifier/src/puzzle2048.rs) |

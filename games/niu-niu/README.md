@@ -7,7 +7,8 @@ BluffKing Niu Niu (Bull Bull, also written Niuniu or Dou Niu) runs in a phone or
 ## Play
 
 - [Practise against AI as a guest](https://app.bluffking.ai/games/niuniu?mode=bot&currency=practice&lang=en): five cards each, three making a multiple of ten and the other two giving your score.
-- [Rules, public tables and friend rooms](https://bluffking.ai/en/product/niuniu/): a free account opens public tables with real players and 2–6 player friend rooms with banker bidding.
+- [View public Niu Niu tables](https://app.bluffking.ai/lobby?game=niuniu&lang=en). Sign in with a free account to take a seat. Check the lobby to see who is playing. Bots may fill empty seats.
+- [Rules and friend rooms](https://bluffking.ai/en/product/niuniu/). Sign in to host a 2–6 player friend room with banker bidding.
 
 Every table uses virtual chips. Practice chips and gold beans have no cash value and cannot be bought, topped up or cashed out.
 
