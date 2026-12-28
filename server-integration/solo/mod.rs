@@ -1,5 +1,5 @@
 //! The solo engine: instant gold-bean games played on their lobby page
-//! (轮盘, 老虎机, 水果机, 抓娃娃, 叫牌/弃牌, 幸运抽奖, 2048).
+//! (轮盘, 老虎机, 水果机, 弹珠机, 抓娃娃, 叫牌/弃牌, 幸运抽奖, 2048).
 //!
 //! A game is a rules module implementing [`SoloGame`] plus ONE line in
 //! [`crate::games::SOLO`]. The routes `POST /api/solo/<id>/play`,
@@ -57,6 +57,7 @@ mod writer;
 pub mod casual;
 pub mod claw;
 pub mod fruit;
+pub mod marbles;
 pub mod roulette;
 pub mod slots;
 

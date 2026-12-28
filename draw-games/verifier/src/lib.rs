@@ -10,6 +10,7 @@ pub mod document;
 pub mod evidence;
 pub mod fruit;
 pub mod lottery;
+pub mod marbles;
 mod merkle_cards;
 pub mod proof;
 pub mod puzzle2048;

@@ -24,7 +24,7 @@ Synthetic proofs for nine games are in [`examples/results/`](examples/results), 
 | [`src/sicbo.rs`](src/sicbo.rs) · [`src/yuxiaxie.rs`](src/yuxiaxie.rs) · [`src/roulette.rs`](src/roulette.rs) | Big & Small (Sic Bo), Fish Prawn Crab, roulette |
 | [`src/baccarat/`](src/baccarat) | Baccarat rules, shoe shuffle and dealt-card openings |
 | [`src/room_evidence.rs`](src/room_evidence.rs) · [`src/evidence.rs`](src/evidence.rs) | Signed wager acceptances, rosters, settlements and voids |
-| [`src/solo.rs`](src/solo.rs) · [`src/slots.rs`](src/slots.rs) · [`src/fruit.rs`](src/fruit.rs) · [`src/claw.rs`](src/claw.rs) · [`src/puzzle2048.rs`](src/puzzle2048.rs) | Solo draw proof protocol and the solo games |
+| [`src/solo.rs`](src/solo.rs) · [`src/slots.rs`](src/slots.rs) · [`src/fruit.rs`](src/fruit.rs) · [`src/marbles.rs`](src/marbles.rs) · [`src/claw.rs`](src/claw.rs) · [`src/puzzle2048.rs`](src/puzzle2048.rs) | Solo draw proof protocol and the solo games |
 | [`src/board/`](src/board) | Replay of Gomoku, Chinese checkers and Xiangqi games |
 | [`src/tournament_deal.rs`](src/tournament_deal.rs) | Tournament deal proofs |
 | [`src/bin/draw-verify.rs`](src/bin/draw-verify.rs) | The CLI |

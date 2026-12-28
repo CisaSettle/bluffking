@@ -1,11 +1,11 @@
 //! One commitment, reveal and receipt format for instant solo games.
-use crate::{bean_tools, claw, fruit, proof::Reveal, puzzle2048, roulette, slots};
+use crate::{bean_tools, claw, fruit, marbles, proof::Reveal, puzzle2048, roulette, slots};
 use serde_json::{json, Value};
 
 pub fn supports(game: &str) -> bool {
     matches!(
         game,
-        "roulette" | "slots" | "fruit" | "claw" | "2048" | "call-fold" | "lucky-draw"
+        "roulette" | "slots" | "fruit" | "marbles" | "claw" | "2048" | "call-fold" | "lucky-draw"
     )
 }
 
@@ -53,6 +53,11 @@ pub(crate) fn verify(proof: &Value) -> Result<Value, String> {
                 .map_err(|error| error.to_string())?;
             fruit::settle(&bet, &mut entropy)?
         }
+        "marbles" => {
+            let play = serde_json::from_value(claimed["play"].clone())
+                .map_err(|error| error.to_string())?;
+            marbles::settle(&play, &mut entropy)?
+        }
         "claw" => {
             let aim = serde_json::from_value::<claw::Aim>(claimed["aim"].clone())
                 .map_err(|error| error.to_string())?;
@@ -82,7 +87,7 @@ pub(crate) fn match_terms(proof: &Value, terms: &Value) -> Result<(), String> {
         // Receipts saved when every spin cost one bean omitted the stake.
         Some("slots") if terms.get("bet").is_none() && proof["result"]["bet"] == 1 => None,
         Some("slots") => Some("bet"),
-        Some("fruit") => Some("play"),
+        Some("fruit" | "marbles") => Some("play"),
         Some("claw") => Some("aim"),
         Some("2048" | "call-fold") => Some("cost"),
         Some("lucky-draw") if proof["result"]["cost"] == terms["cost"] => Some("roster"),
@@ -202,6 +207,12 @@ mod tests {
             "fruit",
             json!({"play":guess}),
             json!({"play":guess,"bet":5,"payout":10,"number":13}),
+        );
+        let launch = json!({"bet":50,"marbles":3,"level":"classic"});
+        validate(
+            "marbles",
+            json!({"play":launch}),
+            json!({"play":launch,"bet":150,"paths":[3065,2510,2483],"payout":160}),
         );
         validate(
             "claw",
