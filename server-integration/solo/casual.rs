@@ -61,7 +61,7 @@ fn reply(meta: &Value, balance: i64) -> Value {
 }
 
 macro_rules! casual {
-    ($name:ident, $id:literal, $cost:expr) => {
+    ($name:ident, $id:literal, $cost:expr, $follow_up:literal) => {
         pub struct $name;
         impl $name {
             const COST: i64 = $cost;
@@ -70,6 +70,7 @@ macro_rules! casual {
             const ID: &'static str = $id;
             const KEEP: Keep = Keep::Every;
             const FAIR_DRAW: bool = true;
+            const FOLLOW_UP: bool = $follow_up;
             const OWNER_CHANGED: &'static str = "account_changed";
             const REQUEST_CONFLICT: &'static str = "request_conflict";
             const NOT_FOUND: &'static str = "entry_not_found";
@@ -102,6 +103,16 @@ macro_rules! casual {
             fn reply(meta: &Value, balance: i64) -> Value {
                 reply(meta, balance)
             }
+            fn record(detail: &Value, _: i64) -> Option<Value> {
+                let mut shown = json!({"bet": detail["cost"]});
+                if let Some(face) = detail["face"].as_str() {
+                    shown["result"] = json!(face);
+                }
+                if let Some(size) = detail["roster"]["size"].as_u64() {
+                    shown["count"] = json!(size);
+                }
+                Some(shown)
+            }
             fn profile() -> Value {
                 json!({"cost": Self::COST})
             }
@@ -112,9 +123,9 @@ macro_rules! casual {
     };
 }
 
-casual!(CallFold, "call-fold", bean_tools::CALL_FOLD_COST);
-casual!(LuckyDraw, "lucky-draw", bean_tools::LUCKY_DRAW_COST);
-casual!(Puzzle2048, "2048", puzzle2048::COST);
+casual!(CallFold, "call-fold", bean_tools::CALL_FOLD_COST, false);
+casual!(LuckyDraw, "lucky-draw", bean_tools::LUCKY_DRAW_COST, false);
+casual!(Puzzle2048, "2048", puzzle2048::COST, true);
 
 impl CallFold {
     fn outcome(_: &Play, entropy: &mut Entropy) -> Result<Value, Refusal> {

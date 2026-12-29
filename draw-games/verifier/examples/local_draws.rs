@@ -4,6 +4,7 @@ use draw_games::{
     baccarat::{shuffle, ShoeTree},
     evidence::EvidenceSigner,
     lottery::{DrawProof, Game, Plan},
+    marbles,
     proof::{commit, dealer_client_seed, Reveal},
     room_evidence::{evidence_hash, Acceptance, Audit, Roster, Terminal, WalletUnit},
     yuxiaxie::{self as fish, Room, Symbol},
@@ -65,7 +66,7 @@ fn fish_proof(secret: &[u8; 32], player: String) -> Result<Value, String> {
 fn main() -> Result<(), String> {
     let game = std::env::args()
         .nth(1)
-        .ok_or("Specify yuxiaxie, baccarat or a number lottery")?;
+        .ok_or("Specify yuxiaxie, baccarat, marbles or a number lottery")?;
     let secret = [1; 32];
     let player = hex::encode([2; 32]);
     let period = 1_700_000_003_000;
@@ -87,6 +88,22 @@ fn main() -> Result<(), String> {
                 root,
                 cards.len()
             ))
+        }
+        "marbles" => {
+            let id = "00000000-0000-4000-8000-000000000003";
+            let server_seed = hex::encode(secret);
+            let reveal = Reveal {
+                commitment: commit("marbles", id, &server_seed)?,
+                server_seed,
+                client_seed: player,
+            };
+            let play = marbles::Play {
+                bet: 50,
+                marbles: 5,
+                level: marbles::Level::Classic,
+            };
+            let result = marbles::settle(&play, &mut reveal.entropy()?)?;
+            json!({"kind": "marbles", "request_id": id, "reveal": reveal, "result": result})
         }
         name => {
             let plan = Plan::new(Game::parse(name).ok_or("Unknown game")?, period, &secret)?;

@@ -4,7 +4,8 @@
 //! A game is a rules module implementing [`SoloGame`] plus ONE line in
 //! [`crate::games::SOLO`]. The routes `POST /api/solo/<id>/play`,
 //! `GET /api/solo/<id>/profile`, `POST /api/solo/<id>/receipt` and
-//! `POST /api/solo/<id>/complete` are derived from that line. Every POST body
+//! `POST /api/solo/<id>/complete` (and `GET /api/solo/<id>/history`, see [`history`])
+//! are derived from that line. Every POST body
 //! carries `owner` and `request_id` (and may name its `game`); every receipt
 //! carries `owner`, `game`, `request_id` and the game's own fields.
 //!
@@ -37,7 +38,7 @@
 //!   (`retry: true`) that memory no longer holds answers from the ledger.
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     Json,
@@ -52,6 +53,7 @@ use crate::{
 };
 
 mod engine;
+mod history;
 mod writer;
 
 pub mod casual;
@@ -147,6 +149,8 @@ pub trait SoloGame: Send + Sync + 'static {
     const ID: &'static str;
     const KEEP: Keep = Keep::Newest;
     const FAIR_DRAW: bool = false;
+    /// A later credit can join a play ([`SoloGame::follow_up`]).
+    const FOLLOW_UP: bool = false;
     /// Wire codes this game's client knows.
     const OWNER_CHANGED: &'static str = "identity_changed";
     const REQUEST_CONFLICT: &'static str = "request_id_conflict";
@@ -183,6 +187,15 @@ pub trait SoloGame: Send + Sync + 'static {
     }
     /// The wire receipt from a stored `meta`; `balance` is the wallet balance.
     fn reply(meta: &Value, balance: i64) -> Value;
+    /// What 战绩 shows of a stored play whose posting moved `delta` beans, with
+    /// the stake as `bet`; `None` while its outcome is not revealed yet.
+    fn record(detail: &Value, _delta: i64) -> Option<Value> {
+        let mut shown = detail.clone();
+        shown.as_object_mut()?.retain(|key, _| {
+            ["bet", "play", "number", "wagers", "cell", "lucky"].contains(&key.as_str())
+        });
+        Some(shown)
+    }
     /// Game fields of the profile beside `owner`, `balance`,
     /// `available_balance` and `latest`.
     fn profile() -> Value {
@@ -205,6 +218,8 @@ pub struct Registration {
     pub id: &'static str,
     pub keep: Keep,
     fair_draw: bool,
+    follow_up: bool,
+    record: fn(&Value, i64) -> Option<Value>,
     play: Handler,
     complete: Handler,
     profile: Profile,
@@ -217,6 +232,8 @@ pub const fn register<G: SoloGame>() -> Registration {
         id: G::ID,
         keep: G::KEEP,
         fair_draw: G::FAIR_DRAW,
+        follow_up: G::FOLLOW_UP,
+        record: G::record,
         play: |state, user, body| Box::pin(engine::play::<G>(state, user, body)),
         complete: |state, user, body| Box::pin(engine::complete::<G>(state, user, body)),
         profile: |state, user| Box::pin(engine::profile::<G>(state, user)),
@@ -286,6 +303,18 @@ pub async fn profile(
     match game(&id) {
         Some(game) => (game.profile)(state, user.user_id).await,
         None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub async fn history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(GamePath { game: id }): Path<GamePath>,
+    Query(query): Query<history::HistoryQuery>,
+) -> Response {
+    match game(&id) {
+        Some(game) => respond(history::page(&state.pool, user.user_id, game, query).await),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 

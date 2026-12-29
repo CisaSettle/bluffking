@@ -16,7 +16,7 @@ just the library.
 | [`holdem-bots/`](holdem-bots/) | Texas Hold'em bot strategy and frozen policies | 德州扑克 AI 策略和策略数据 |
 | [`zjh-bots/`](zjh-bots/) | Zha Jin Hua bot strategy and self-play rig | 炸金花 AI 策略和自对弈程序 |
 | [`dealer-rooms/`](dealer-rooms/) | Big & Small and roulette rooms: wagers, roster, draw, settlement, signed evidence | 押大小和轮盘房间：下注、名单、开奖、结算和签名证据 |
-| [`solo/`](solo/) | Solo game flow and solo roulette | 单人游戏流程和单人轮盘 |
+| [`solo/`](solo/) | Solo game flow, solo roulette and marble machine | 单人游戏流程、单人轮盘和弹珠机 |
 | [`baccarat/`](baccarat/) · [`blackjack/`](blackjack/) · [`tenhalf/`](tenhalf/) | Rules for Baccarat, Blackjack and Ten and a Half | 百家乐、21点和十点半的规则 |
 | [`gto_solve.rs`](gto_solve.rs) | The deployed solver endpoint | 线上求解器接口 |
 | `texas-h5-Cargo.toml` · `texas-h5-Cargo.lock` | The exact build inputs of the deployed solver | 线上求解器的确切构建输入 |
@@ -88,8 +88,9 @@ roster and the settled or voided round from
 [`draw-games/`](../draw-games/)). Older unsigned roulette proofs remain
 verifiable.
 
-Solo roulette is published beside `solo/casual.rs`: `solo/roulette.rs` (its
-stake validation and draw through `draw_games::roulette`), `solo/engine.rs`
+Solo roulette and the marble machine are published beside `solo/casual.rs`:
+`solo/roulette.rs` and `solo/marbles.rs` (stake validation and draws through
+`draw_games::roulette` and `draw_games::marbles`), `solo/engine.rs`
 (admission, idempotent replies and resends) and `solo/mod.rs` (the solo game
 interface and the one-play flow).
 
@@ -109,7 +110,8 @@ Wallet and ledger internals stay private.
 `roulette-void-v1`），登录的下注人可通过
 `GET /api/history/roulette-round-proof?round_id=UUID` 取回本人凭证、名单及结算或
 作废证明，用 `draw-verify --evidence-key TRUSTED_KEY_HEX` 核对；更早的未签名轮盘
-证明仍可验证。单人轮盘的规则（`solo/roulette.rs`）及单人引擎
+证明仍可验证。单人轮盘和弹珠机的规则
+（`solo/roulette.rs`、`solo/marbles.rs`）及单人引擎
 （`solo/engine.rs`、`solo/mod.rs`）与 `solo/casual.rs` 放在一起。这些文件是源码
 公开，不是可单独构建的目标：它们引用金豆账本与预留、检查点写入、游戏大厅、
 单人批量写入、登录和路由等闭源模块。钱包和账本内部实现保持私有。
@@ -192,7 +194,7 @@ an individual result or identify the binary running online.
 | Roulette / 轮盘 | [Rules](../draw-games/verifier/src/roulette.rs): uniform pocket draw and payouts; [friend rooms](dealer-rooms/roulette/room.rs) and [solo play](solo/roulette.rs) |
 | Slots / 老虎机 | [Rules](../draw-games/verifier/src/slots.rs): cell draws, cascades, free spins and paytable |
 | Fruit Machine / 水果机 | [Rules](../draw-games/verifier/src/fruit.rs): weighted stops, bonus lights, double and payouts |
-| Marble Machine / 弹珠机 | [Rules](../draw-games/verifier/src/marbles.rs): pin paths, pocket sets and payouts |
+| Marble Machine / 弹珠机 | [Rules](../draw-games/verifier/src/marbles.rs): pin paths, pocket sets and payouts; [solo play](solo/marbles.rs) |
 | Claw Machine / 抓娃娃 | [Rules](../draw-games/verifier/src/claw.rs): catch radius, catch chance and prizes |
 | Call/Fold, Lucky Draw, 2048 / 跟弃、幸运抽奖、2048 | [Draws and rewards](solo/casual.rs), [2048 board replay](../draw-games/verifier/src/puzzle2048.rs) |
 | Blackjack / 21 点 | [Hand rules](blackjack/hand.rs), [shared deck proofs](card_proofs.rs) |

@@ -548,6 +548,7 @@ async fn ingest_exchange_cmd(
             | ClientCmd::ReviewBuyIn { .. }
             | ClientCmd::ReBuy { .. }
             | ClientCmd::CancelReBuy { .. }
+            | ClientCmd::ReduceChips { .. }
             | ClientCmd::ReBuyExplicit { .. }
             | ClientCmd::SitOut { .. }
             | ClientCmd::SquidJoinChoice { .. }
@@ -576,6 +577,7 @@ async fn ingest_exchange_cmd(
         | ClientCmd::ReviewBuyIn { .. }
         | ClientCmd::ReBuy { .. }
         | ClientCmd::CancelReBuy { .. }
+        | ClientCmd::ReduceChips { .. }
         | ClientCmd::ReBuyExplicit { .. }
         | ClientCmd::SitOut { .. }
         | ClientCmd::SquidJoinChoice { .. }

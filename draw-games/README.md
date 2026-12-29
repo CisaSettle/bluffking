@@ -6,9 +6,9 @@
 
 ## 本地复算 · Reproduce a draw offline
 
-[九种玩法的开奖结果样例](verifier/examples/results/)完全使用模拟数据。示例私钥只为演示签名生成，不代表运营方。将 `yuxiaxie` 换成 `baccarat`、`ssq`、`dlt`、`toto`、`marksix`、`happy8`、`fucai3d` 或 `miaomiao` 可以复算其他玩法。
+[十种玩法的开奖结果样例](verifier/examples/results/)完全使用模拟数据。示例私钥只为演示签名生成，不代表运营方。将 `yuxiaxie` 换成 `baccarat`、`marbles`、`ssq`、`dlt`、`toto`、`marksix`、`happy8`、`fucai3d` 或 `miaomiao` 可以复算其他玩法。
 
-[Browse nine synthetic results](verifier/examples/results/) or generate a synthetic result and verify it offline from the repository root. The example signing key is public and has no connection to the operator. Replace `yuxiaxie` with any game identifier above.
+[Browse ten synthetic results](verifier/examples/results/) or generate a synthetic result and verify it offline from the repository root. The example signing key is public and has no connection to the operator. Replace `yuxiaxie` with any game identifier above.
 
 ```sh
 cd draw-games/verifier
