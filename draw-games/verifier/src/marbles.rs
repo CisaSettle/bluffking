@@ -10,8 +10,9 @@ pub const ROWS: u32 = 12;
 pub const BET_STEP: i64 = 10;
 /// The most one launch may stake, all marbles together.
 pub const MAX_STAKE: i64 = crate::MAX_ALL_IN_BEANS;
-/// Marbles launched by one play, each for the chosen bet.
-pub const COUNTS: [i64; 4] = [1, 3, 5, 10];
+/// The most marbles one play may launch, each for the chosen bet. Every marble
+/// is drawn and recorded on its own, so this bounds a receipt and its proof.
+pub const MAX_MARBLES: i64 = 100;
 
 /// The pocket set, chosen before the launch.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub struct Play {
 
 /// Total beans staked, or `None` for a play the machine does not offer.
 pub fn stake(play: &Play) -> Option<i64> {
-    if !COUNTS.contains(&play.marbles)
+    if !(1..=MAX_MARBLES).contains(&play.marbles)
         || !(BET_STEP..=MAX_STAKE).contains(&play.bet)
         || play.bet % BET_STEP != 0
     {
@@ -124,16 +125,19 @@ mod tests {
     fn only_offered_stakes_are_accepted() {
         assert_eq!(stake(&play(1000, 10, Level::Steady)), Some(10_000));
         assert_eq!(stake(&play(130, 3, Level::Steady)), Some(390));
+        assert_eq!(stake(&play(10, 37, Level::Steady)), Some(370));
+        assert_eq!(stake(&play(10, MAX_MARBLES, Level::Steady)), Some(1000));
         assert_eq!(stake(&play(MAX_STAKE, 1, Level::Wild)), Some(MAX_STAKE));
         for (bet, marbles) in [
             (0, 1),
             (-10, 1),
             (15, 1),
             (10, 0),
-            (10, 2),
+            (10, MAX_MARBLES + 1),
             (10, -1),
             (MAX_STAKE, 3),
             (MAX_STAKE + 10, 1),
+            (MAX_STAKE, MAX_MARBLES),
             (i64::MAX - 7, 10),
         ] {
             assert_eq!(stake(&play(bet, marbles, Level::Steady)), None);
@@ -146,6 +150,7 @@ mod tests {
             (98, 1, 90),
             (98, 3, 90),
             (98, 10, 0),
+            (1234, 37, 1110),
             (1234, 5, 1200),
             (MAX_STAKE * 9, 1, MAX_STAKE),
             (MAX_STAKE * 9, 3, MAX_STAKE - 10),
