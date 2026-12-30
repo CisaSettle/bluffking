@@ -47,8 +47,11 @@ impl WalletUnit {
 /// The stack every player starts with in a points room.
 pub const POINTS_STACK: i64 = 1_000;
 
-/// The wire form is shared by all seats, HTTP replies and frozen checkpoints
-/// with the same immutable road. Checkpoints still serialize the original array.
+/// The road: settled rounds, oldest first. Checkpoints serialize the rows as
+/// stored; every viewer gets [`Self::raw`], whose rows leave out the round's
+/// draw proof. A round's own result frame carries that proof, and its bettors
+/// can fetch it afterwards (`<game>-round-proof`); repeated in every row it is
+/// hundreds of KB of incompressible hashes and signatures per full frame.
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(transparent)]
 pub(crate) struct DealerHistory {
@@ -69,7 +72,23 @@ impl Clone for DealerHistory {
 impl DealerHistory {
     pub(crate) fn raw(&self) -> &serde_json::value::RawValue {
         self.raw
-            .get_or_init(|| serde_json::value::to_raw_value(&self.rows).expect("dealer history"))
+            .get_or_init(|| serde_json::value::to_raw_value(&self.shown()).expect("dealer history"))
+    }
+
+    /// The rows as viewers see them.
+    pub(crate) fn shown(&self) -> Vec<Value> {
+        self.rows.iter().map(|row| Self::shown_row(row)).collect()
+    }
+
+    pub(crate) fn shown_row(row: &Value) -> Value {
+        match row {
+            Value::Object(fields) => fields
+                .iter()
+                .filter(|(key, _)| *key != "fairness")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+            other => other.clone(),
+        }
     }
 }
 

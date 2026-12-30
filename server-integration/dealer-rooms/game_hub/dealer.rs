@@ -736,7 +736,7 @@ pub struct DealerTable<R: DealerRoom> {
     _game: PhantomData<fn() -> R>,
 }
 
-/// The frozen single-viewer projection a seat socket receives: the shared,
+/// The frozen single-viewer projection a room socket receives: the shared,
 /// immutable road beside this viewer's fields (`ws_codec` diffs only the
 /// fields and appends a new road row).
 #[derive(Serialize)]
@@ -954,7 +954,7 @@ impl<R: DealerRoom> DealerTable<R> {
         let watching = self.spectators.count();
         let mut view = DealerView::new::<R>(&self.saved.code, self.state(), &humans, now, watching);
         view.spectator::<R>(self.state(), watching);
-        view.body["history"] = json!(self.state().history);
+        view.body["history"] = Value::Array(self.state().history.shown());
         view.body
     }
 
@@ -999,9 +999,8 @@ impl<R: DealerRoom> DealerTable<R> {
         }
         if !self.spectators.is_empty() {
             view.spectator::<R>(self.state(), watching);
-            view.body["history"] = json!(self.state().history);
-            let payload = view.body.to_string();
-            if self.spectators.send(&payload) {
+            let frame = Arc::new(view.frame::<R>(self.state()));
+            if self.spectators.send_dealer(&frame) {
                 super::announce_spectators(self);
             }
         }
@@ -2141,20 +2140,33 @@ impl<R: DealerRoom> GameRoom for DealerTable<R> {
             }
             Cmd::Game(DealerDone::Wager(done)) => self.publish_persisted_wager(done),
             Cmd::Game(DealerDone::Tip(tip)) => self.tipped(tip).await,
-            Cmd::ModeratorReminder { target, copy } => {
+            // Dealer rooms have no chat to mute.
+            Cmd::ChatMute(request) => {
+                let _ = request.reply.send(Err("chat_unavailable"));
+            }
+            Cmd::ModeratorReminder {
+                target,
+                copy,
+                private,
+            } => {
                 if self.saved.seats.seat_of(target).is_some() {
                     let (zh, en) = copy;
-                    let payload = self.reminders.notice(zh, en);
-                    self.fan_out(&payload, None);
+                    if private {
+                        let payload = super::chat::ChatRoom::private_notice(zh, en);
+                        self.saved.seats.send_user(target, &payload);
+                    } else {
+                        let payload = self.reminders.notice(zh, en);
+                        self.fan_out(&payload, None);
+                    }
                 }
             }
-            Cmd::PodiumArrival { target, copy } => {
+            Cmd::PodiumArrival {
+                target,
+                style,
+                copy,
+            } => {
                 if self.saved.seats.seat_of(target).is_some() {
-                    let payload = self.reminders.official(
-                        crate::protocol::ChatNotice::Director,
-                        copy.0,
-                        copy.1,
-                    );
+                    let payload = self.reminders.official(style, copy.0, copy.1);
                     self.fan_out(&payload, None);
                 }
             }
@@ -2393,11 +2405,13 @@ mod tests {
         let receipt = SicboRoom::round_receipt(&round);
         let player = draw_games::verify(&seat["result"]["fairness"]).unwrap();
         let public = draw_games::verify(&spectator["result"]["fairness"]).unwrap();
-        let history = draw_games::verify(&seat["history"][0]["fairness"]).unwrap();
+        // The road repeats the roll, not its proof.
+        assert!(seat["history"][0].get("fairness").is_none());
+        assert_eq!(seat["history"], spectator["history"]);
         for field in ["dice", "total", "triple"] {
             assert_eq!(player[field], receipt[field]);
             assert_eq!(public[field], receipt[field]);
-            assert_eq!(history[field], receipt[field]);
+            assert_eq!(seat["history"][0][field], receipt[field]);
         }
         let [a, b, c] = round.result.dice;
         let won = (a != b || b != c) && a + b + c >= 11;
