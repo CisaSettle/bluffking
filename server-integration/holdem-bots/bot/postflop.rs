@@ -1111,7 +1111,136 @@ pub(super) fn decide_flop(ctx: &mut DecisionContext<'_>) -> PlayerAction {
             return bet_pot_fraction(ctx, 0.50);
         }
     }
+    if let Some(lead) = shark_multiway_value_lead(ctx, made) {
+        return lead;
+    }
     PlayerAction::Check
+}
+
+/// Share of its strong one-pair and flop two-pair hands the Shark leads into
+/// two or more opponents when nobody has bet and it holds no initiative.
+const MULTIWAY_VALUE_LEAD: f64 = 0.85;
+/// Size of that lead, as a fraction of the pot.
+const MULTIWAY_VALUE_LEAD_SIZE: f64 = 0.50;
+
+/// A player opening at most this share of its chances in a spot, over at
+/// least [`SELDOM_OPENS_CHANCES`] of them, seldom bets when checked to.
+const SELDOM_OPENS: f64 = 0.20;
+const SELDOM_OPENS_CHANCES: u32 = 12;
+
+/// Every opponent left in the pot seldom opens the betting in this spot
+/// (street, multiway, with or without the lead it holds now), by its own
+/// public record ([`super::opening_read`]). Unknown players do not qualify.
+fn field_seldom_opens(ctx: &DecisionContext<'_>) -> bool {
+    let (street, leader) = match ctx.street {
+        Street::Flop => (0, ctx.preflop_aggressor_seat),
+        Street::Turn => (1, ctx.flop_aggressor_seat),
+        _ => return false,
+    };
+    let mut opponents = ctx
+        .table
+        .seats
+        .iter()
+        .filter(|s| s.seat != ctx.seat && !s.folded)
+        .peekable();
+    opponents.peek().is_some()
+        && opponents.all(|seat| {
+            ctx.squid_defense
+                .reads
+                .iter()
+                .find(|read| read.seat == seat.seat)
+                .is_some_and(|read| {
+                    let cell = read.opening[street][usize::from(leader == Some(seat.seat))][1];
+                    let bets: u32 = cell.bets.iter().sum();
+                    cell.chances >= SELDOM_OPENS_CHANCES
+                        && f64::from(bets.min(cell.chances))
+                            <= SELDOM_OPENS * f64::from(cell.chances)
+                })
+        })
+}
+
+/// The Shark's value lead into two or more opponents on the flop or turn.
+///
+/// Without the betting lead the chart checks every one-pair hand, and two
+/// pair on the flop, to the whole field. Humans who bet when checked to then
+/// take those pots or see free cards. Priced against the hands actually held
+/// (96,970 recorded hands, 2026-12-18 to 12-30, half-pot lead, any better
+/// category raises and wins the pot), the lead gained per checked hand on the
+/// flop 22 BB with an overpair, 13 BB with two pair and 10 BB with top pair
+/// and a jack or better kicker, and on the turn 13 BB with that top pair.
+/// Weaker top pairs and every river one pair did not pay and stay checked.
+///
+/// The lead fades with a negative opening pressure ([`value_lead_fade`]): the
+/// humans in the pot have been answering the bots' opening bets and winning.
+pub(super) fn shark_multiway_value_lead(
+    ctx: &mut DecisionContext<'_>,
+    made: MadeHand,
+) -> Option<PlayerAction> {
+    if ctx.persona != BotPersona::Shark
+        || !matches!(ctx.street, Street::Flop | Street::Turn)
+        || ctx.to_call.0 != 0
+        || ctx.current_bet.0 != 0
+        || !ctx.can_raise
+        || ctx.table.live_opponents(ctx.seat).is_none_or(|n| n < 2)
+        || ctx
+            .table
+            .seats
+            .iter()
+            .any(|s| s.seat != ctx.seat && !s.folded && s.all_in)
+        || board_rank_counts(ctx.board).iter().any(|&n| n >= 2)
+        || !holds_value_hand(ctx, made)
+    {
+        return None;
+    }
+    let strong = match made {
+        MadeHand::TwoPair => ctx.street == Street::Flop,
+        MadeHand::OnePair => {
+            let (high, low) = sorted_ranks(ctx.hole);
+            let top = board_top_rank_idx(ctx.board);
+            // An overpair, or top pair with a jack or better beside it.
+            high == low
+                || rank_index(if rank_index(high) == top { low } else { high })
+                    >= rank_index(Rank::Jack)
+        }
+        _ => false,
+    };
+    if !strong {
+        return None;
+    }
+    let fade = value_lead_fade(ctx.open_pressure);
+    // The checks kept back are there to be bet into. Against a field that
+    // seldom bets when checked to they only give a free card: after such a
+    // check the same hands won 11 BB less a hand with top pair and nothing
+    // with two pair against a player who opens 16% of these spots, where
+    // they won 17 to 80 BB against players who open more than a third.
+    let base = if field_seldom_opens(ctx) {
+        1.0
+    } else {
+        MULTIWAY_VALUE_LEAD
+    };
+    let p = base * fade;
+    // The coin comes from a fork of the bot RNG: a hand that keeps checking
+    // leaves every later draw of this bot where it was.
+    use rand::{RngCore, SeedableRng};
+    let mut fork = StdRng::seed_from_u64(
+        ctx.rng.clone().next_u64() ^ VALUE_LEAD_FORK ^ (ctx.street as u64) << 56,
+    );
+    (p > 0.0 && fork.gen::<f64>() < p).then(|| bet_pot_fraction(ctx, MULTIWAY_VALUE_LEAD_SIZE))
+}
+
+/// Domain separation for the value-lead fork of the bot RNG.
+const VALUE_LEAD_FORK: u64 = 0x5641_4c55_454c_4541;
+
+/// Share of the added multiway value bets kept under the opening pressure
+/// `s` of the humans in the pot: all of them at `s >= 0`, none once those
+/// humans have answered the bots' opening bets and won as often as the read
+/// can hold (the Shark's read stops one settled wager short of `-1`).
+fn value_lead_fade(s: f64) -> f64 {
+    if s.is_finite() && s < 0.0 {
+        (1.0 + s / (1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
 }
 
 /// Turn decision (L3): second barrel / delayed c-bet / probe as shares of the
@@ -1173,6 +1302,9 @@ pub(super) fn decide_turn(ctx: &mut DecisionContext<'_>) -> PlayerAction {
             return bet_pot_fraction(ctx, 0.66);
         }
     }
+    if let Some(lead) = shark_multiway_value_lead(ctx, made) {
+        return lead;
+    }
     PlayerAction::Check
 }
 
@@ -1215,6 +1347,15 @@ pub(super) fn decide_river(ctx: &mut DecisionContext<'_>) -> PlayerAction {
     if made >= MadeHand::TwoPair && holds_value_hand(ctx, made) {
         let p = if shark_closes_river(ctx) {
             1.0
+        } else if ctx.persona == BotPersona::Shark && !heads_up {
+            // Before the last seat the Shark checked a third of these hands
+            // to two or more opponents. Where the coin alone chose (recorded
+            // hands 2026-12-18 to 12-30), the bet won 12 BB a hand more than
+            // the check without the lead and 34 BB more behind another
+            // player's turn bet.
+            // The added bets fade with the river opening pressure.
+            let base = open_bet_freq(ctx, ctx.profile.third_barrel_pct, true);
+            base + (VALUE_BET_FLOOR - base).max(0.0) * value_lead_fade(ctx.open_pressure)
         } else {
             open_bet_freq(ctx, ctx.profile.third_barrel_pct, true)
         };

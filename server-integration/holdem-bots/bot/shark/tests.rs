@@ -708,3 +708,167 @@ fn two_pair_always_bets_the_river_when_the_shark_closes_the_action() {
     let first = bets(1, false);
     assert!((90..180).contains(&first), "{first}");
 }
+
+#[test]
+fn strong_one_pair_leads_into_two_opponents_without_the_initiative() {
+    let flop = BoardCards {
+        flop: Some(["Ks", "9d", "5h"].map(|c| parse_card(c).unwrap())),
+        turn: None,
+        river: None,
+    };
+    let seats = [0, 1, 2].map(|seat| SeatPublic {
+        seat,
+        stack: 200,
+        ..Default::default()
+    });
+    // Seat 0 acts between the two others: no position, no initiative.
+    let leads = |hole: [&str; 2], edit: &dyn Fn(&mut DecisionContext<'_>)| {
+        (0..200)
+            .filter(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut ctx = opening(&mut rng, &flop, &seats);
+                ctx.plain_cash = false;
+                ctx.street = Street::Flop;
+                ctx.pot = Chips(20);
+                ctx.num_active = 3;
+                let [a, b] = hole.map(|c| parse_card(c).unwrap());
+                ctx.hole = HoleCards::new(a, b);
+                edit(&mut ctx);
+                matches!(
+                    table_decision(&mut ctx, None).0,
+                    PlayerAction::Raise { .. } | PlayerAction::AllIn
+                )
+            })
+            .count()
+    };
+    let plain = |_: &mut DecisionContext<'_>| {};
+    let top_pair = leads(["Kc", "Qh"], &plain);
+    assert!((150..190).contains(&top_pair), "{top_pair}");
+    let two_pair = leads(["Kc", "9h"], &plain);
+    assert!((150..190).contains(&two_pair), "{two_pair}");
+    let overpair = leads(["Ac", "Ah"], &plain);
+    assert!((150..190).contains(&overpair), "{overpair}");
+    // A weak kicker and a second pair keep checking.
+    assert_eq!(leads(["Kc", "7h"], &plain), 0);
+    assert_eq!(leads(["9c", "Ah"], &plain), 0);
+    // Humans who answer the bots' opening bets and win switch the lead off.
+    // The read stops one settled wager short of -1; the lead is off there.
+    let floor = -(1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE);
+    assert_eq!(leads(["Kc", "Qh"], &|ctx| ctx.open_pressure = floor), 0);
+    let half = leads(["Kc", "Qh"], &|ctx| ctx.open_pressure = floor / 2.0);
+    assert!((60..110).contains(&half), "{half}");
+    // Not on a paired board, heads-up, into an all-in or for another persona.
+    assert_eq!(leads(["Kc", "Qh"], &|ctx| ctx.num_active = 3), top_pair);
+    let heads_up = [seats[0], seats[1]];
+    let folded = [
+        seats[0],
+        seats[1],
+        SeatPublic {
+            folded: true,
+            ..seats[2]
+        },
+    ];
+    let all_in = [
+        seats[0],
+        seats[1],
+        SeatPublic {
+            all_in: true,
+            stack: 0,
+            ..seats[2]
+        },
+    ];
+    for (name, table) in [
+        ("heads-up", &heads_up[..]),
+        ("folded", &folded),
+        ("all-in", &all_in),
+    ] {
+        let n = (0..200)
+            .filter(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut ctx = opening(&mut rng, &flop, table);
+                ctx.plain_cash = false;
+                ctx.street = Street::Flop;
+                ctx.pot = Chips(20);
+                ctx.hole = HoleCards::new(parse_card("Kc").unwrap(), parse_card("Qh").unwrap());
+                crate::bot::postflop::shark_multiway_value_lead(&mut ctx, MadeHand::OnePair)
+                    .is_some()
+            })
+            .count();
+        assert_eq!(n, 0, "{name}");
+    }
+    let paired = BoardCards {
+        flop: Some(["Ks", "9d", "9h"].map(|c| parse_card(c).unwrap())),
+        turn: None,
+        river: None,
+    };
+    for persona in [BotPersona::Shark, BotPersona::Tag] {
+        let mut rng = StdRng::seed_from_u64(1);
+        let before = rng.clone();
+        let board = if persona == BotPersona::Shark {
+            &paired
+        } else {
+            &flop
+        };
+        let mut ctx = opening(&mut rng, board, &seats);
+        ctx.street = Street::Flop;
+        ctx.persona = persona;
+        ctx.hole = HoleCards::new(parse_card("Kc").unwrap(), parse_card("Qh").unwrap());
+        assert!(
+            crate::bot::postflop::shark_multiway_value_lead(&mut ctx, MadeHand::OnePair).is_none()
+        );
+        assert_eq!(*ctx.rng, before);
+    }
+    // A field that seldom bets when checked to is never checked to.
+    let seldom = |ctx: &mut DecisionContext<'_>| {
+        ctx.squid_defense.reads = [1, 2]
+            .map(|seat| {
+                let mut read = SquidRead::prior(seat);
+                read.opening[0][0][1] = crate::bot::opening_read::OpeningBets {
+                    chances: 40,
+                    bets: [4, 2, 0],
+                };
+                read
+            })
+            .to_vec();
+    };
+    assert_eq!(leads(["Kc", "Qh"], &seldom), 200);
+    // One opponent who bets these spots keeps the checks.
+    let one_bets = |ctx: &mut DecisionContext<'_>| {
+        seldom(ctx);
+        ctx.squid_defense.reads[1].opening[0][0][1].bets = [20, 0, 0];
+    };
+    let mixed = leads(["Kc", "Qh"], &one_bets);
+    assert!((150..190).contains(&mixed), "{mixed}");
+}
+
+#[test]
+fn two_pair_bets_most_rivers_before_the_last_seat_of_a_multiway_pot() {
+    let board = board(["Ks", "9d", "5h", "3c", "2s"]);
+    let seats = [0, 1, 2].map(|seat| SeatPublic {
+        seat,
+        stack: 200,
+        ..Default::default()
+    });
+    let bets = |pressure: f64| {
+        (0..400)
+            .filter(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut ctx = opening(&mut rng, &board, &seats);
+                ctx.plain_cash = false;
+                ctx.pot = Chips(20);
+                ctx.num_active = 3;
+                ctx.open_pressure = pressure;
+                ctx.hole = HoleCards::new(parse_card("Kc").unwrap(), parse_card("9h").unwrap());
+                matches!(
+                    table_decision(&mut ctx, None).0,
+                    PlayerAction::Raise { .. } | PlayerAction::AllIn
+                )
+            })
+            .count()
+    };
+    let plain = bets(0.0);
+    assert!((310..370).contains(&plain), "{plain}");
+    // Fully answered and beaten, the river is back at the persona frequency.
+    let answered = bets(-(1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE));
+    assert!((230..290).contains(&answered), "{answered}");
+}
