@@ -153,7 +153,7 @@ pub fn equity(input: EquityInput) -> EquityResult {
 }
 
 // Static dispatch keeps both evaluators on exactly the same trial stream.
-// Only the coach's random-opponent simulation opts into mc_rank::Board.
+// The coach simulation and retrospective runout shares use mc_rank::Board.
 trait SimulationBoard: Copy {
     const PACKED_FIVE: bool = false;
 
@@ -577,6 +577,27 @@ pub fn equity_vs_random(
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// Exact share of a completed Hold'em board, including multiway chops up
+/// to a full table. As with rank_hand, callers must validate distinct cards.
+/// The luck report calls this for each sampled or enumerated runout.
+#[inline]
+pub fn runout_share(holes: &[HoleCards], hero: usize, board: &BoardCards) -> f64 {
+    let board = mc_rank::Board::from_board(board);
+    let hero_rank = board.rank(&holes[hero]);
+    let mut winners = 1u32;
+    for (i, hole) in holes.iter().enumerate() {
+        if i == hero {
+            continue;
+        }
+        match board.rank(hole).cmp(&hero_rank) {
+            std::cmp::Ordering::Greater => return 0.0,
+            std::cmp::Ordering::Equal => winners += 1,
+            std::cmp::Ordering::Less => {}
+        }
+    }
+    1.0 / f64::from(winners)
+}
 
 /// Hero's outcome in one deterministic showdown, as
 /// `(win, tie, share)` where `win`/`tie` are 0/1 flags and `share` is hero's
