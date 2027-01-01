@@ -11,8 +11,15 @@ pub fn supports(game: &str) -> bool {
 
 pub fn result(game: &str, detail: &Value) -> Value {
     match game {
-        "claw" => json!({"aim": detail["aim"], "caught": detail["caught"],
-            "jackpot": detail["jackpot"], "payout": detail["payout"]}),
+        "claw" => {
+            let mut result = json!({"aim": detail["aim"], "caught": detail["caught"],
+                "jackpot": detail["jackpot"], "payout": detail["payout"]});
+            // Absent on a grab of the fixed one-bean cabinet.
+            if let Some(bet) = detail.get("bet") {
+                result["bet"] = bet.clone();
+            }
+            result
+        }
         "2048" => json!({"cost": detail["cost"], "seed": detail["seed"]}),
         "call-fold" => {
             json!({"cost": detail["cost"], "face": detail["face"], "reward": detail["reward"]})
@@ -63,7 +70,11 @@ pub(crate) fn verify(proof: &Value) -> Result<Value, String> {
                 .map_err(|error| error.to_string())?;
             // Browsers serialize integral coordinates such as 0.0 as 0.
             claimed["aim"] = json!(aim);
-            serde_json::to_value(claw::settle(aim, &mut entropy)?)
+            let bet = match claimed.get("bet") {
+                None => None,
+                Some(bet) => Some(bet.as_i64().ok_or("Invalid grab price")?),
+            };
+            serde_json::to_value(claw::settle(aim, bet, &mut entropy)?)
                 .map_err(|error| error.to_string())?
         }
         "2048" => json!({"cost": puzzle2048::COST, "seed": puzzle2048::draw_seed(&mut entropy)}),
@@ -100,7 +111,7 @@ pub(crate) fn match_terms(proof: &Value, terms: &Value) -> Result<(), String> {
                 serde_json::from_value::<claw::Aim>(value["aim"].clone())
                     .map_err(|error| error.to_string())
             };
-            aim(&proof["result"])? != aim(terms)?
+            aim(&proof["result"])? != aim(terms)? || proof["result"].get("bet") != terms.get("bet")
         }
         Some(field) => proof["result"][field] != terms[field],
         None => false,
@@ -219,6 +230,30 @@ mod tests {
             json!({"aim":{"x":0,"z":-1.1}}),
             json!({"aim":{"x":0,"z":-1.1},"caught":1,"jackpot":false,"payout":2}),
         );
+        // A priced grab pays a multiple of the price saved before the draw.
+        validate(
+            "claw",
+            json!({"aim":{"x":0,"z":-1.1},"bet":250}),
+            json!({"aim":{"x":0,"z":-1.1},"bet":250,"caught":1,"jackpot":false,"payout":500}),
+        );
+        {
+            let (server_seed, client_seed) = ("00".repeat(32), "01".repeat(32));
+            let commitment = commit("claw", ID, &server_seed).unwrap();
+            let reveal = Reveal {
+                commitment: commitment.clone(),
+                server_seed,
+                client_seed: client_seed.clone(),
+            };
+            // Saved at 1 bean, settled as 250: refused.
+            let bundle = json!({
+                "proof": {"kind":"claw", "request_id":ID, "reveal":reveal,
+                    "result":{"aim":{"x":0,"z":-1.1},"bet":250,"caught":1,"jackpot":false,"payout":500}},
+                "receipt": {"protocol":"bluffking-receipt-v1", "commitment":commitment,
+                    "client_seed":client_seed,
+                    "terms":{"kind":"claw", "request_id":ID, "aim":{"x":0,"z":-1.1}}},
+            });
+            assert!(document::verify_document(&bundle, None).is_err());
+        }
         validate(
             "2048",
             json!({"cost":1}),

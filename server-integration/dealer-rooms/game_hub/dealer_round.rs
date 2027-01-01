@@ -340,7 +340,8 @@ pub(crate) async fn record_practice(
     let bettors: Vec<_> = rows.iter().map(|row| row.0).collect();
     let locked = crate::db::live_accounts(conn, &bettors).await?;
     rows.retain(|row| locked.binary_search(&row.0).is_ok());
-    crate::game_records::record_details(conn, game, round, Some(session), has_bots, &rows).await
+    crate::game_records::record_details(conn, game, round, Some(session), has_bots, true, &rows)
+        .await
 }
 
 /// Project only applied ledger entries. None means an already committed replay.

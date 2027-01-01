@@ -23,7 +23,18 @@ use serde_json::{json, Value};
 /// Ruleset of this file. The browser saves it with the stake before the draw
 /// and the result repeats it, so a round cannot be settled under other rules.
 pub const RULES: i64 = 2;
-pub const BETS: [i64; 4] = [10, 50, 200, 1000];
+/// Pays are tenths of the stake, so a stake is a multiple of this step.
+pub const BET_STEP: i64 = 10;
+/// The most one spin may stake.
+pub const MAX_STAKE: i64 = crate::MAX_ALL_IN_BEANS;
+
+pub fn valid_stake(bet: i64) -> bool {
+    (BET_STEP..=MAX_STAKE).contains(&bet) && bet % BET_STEP == 0
+}
+/// 梭哈 from `balance`: the largest stake it covers (0: not even the minimum).
+pub fn all_in(balance: i64) -> i64 {
+    balance.clamp(0, MAX_STAKE) / BET_STEP * BET_STEP
+}
 pub const REELS: usize = 5;
 pub const ROWS: usize = 3;
 pub const WILD: u8 = 6;
@@ -146,7 +157,7 @@ fn spin(unit: i64, free: Option<&mut i64>, entropy: &mut Entropy) -> (Value, i64
 }
 
 pub fn settle(bet: i64, entropy: &mut Entropy) -> Result<Value, String> {
-    if !BETS.contains(&bet) {
+    if !valid_stake(bet) {
         return Err("Invalid slots stake".into());
     }
     let (unit, cap) = (bet / 10, bet * MAX_WIN);
@@ -297,5 +308,35 @@ mod tests {
             large["payout"].as_i64().unwrap()
         );
         assert!(settle(1, &mut stream(7)).is_err());
+    }
+
+    #[test]
+    fn any_step_of_ten_up_to_the_cap_is_a_stake() {
+        for bet in [10, 30, 770, 123_450, MAX_STAKE] {
+            assert!(valid_stake(bet), "{bet}");
+            let round = settle(bet, &mut stream(7)).unwrap();
+            let small = settle(10, &mut stream(7)).unwrap();
+            assert_eq!(
+                round["payout"].as_i64().unwrap(),
+                small["payout"].as_i64().unwrap() * (bet / 10)
+            );
+        }
+        for bet in [-10, 0, 5, 15, 1_001, MAX_STAKE + 10] {
+            assert!(!valid_stake(bet), "{bet}");
+            assert!(settle(bet, &mut stream(7)).is_err());
+        }
+    }
+
+    #[test]
+    fn all_in_stakes_what_the_balance_covers() {
+        for (balance, stake) in [
+            (-5, 0),
+            (9, 0),
+            (10, 10),
+            (1_239, 1_230),
+            (MAX_STAKE * 9, MAX_STAKE),
+        ] {
+            assert_eq!(all_in(balance), stake);
+        }
     }
 }

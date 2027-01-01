@@ -3140,6 +3140,7 @@ dependencies = [
  "maxminddb",
  "md-5",
  "mental-poker",
+ "num-bigint",
  "openssl",
  "parking_lot",
  "prost",

@@ -468,6 +468,14 @@ fn match_observed(proof: &Value, result: &Value, observed: Option<&Value>) -> Re
             return Err(format!("Displayed outcome differs from the proof: {field}"));
         }
     }
+    // A grab of the fixed one-bean cabinet has no price in its result.
+    if kind == "claw"
+        && result
+            .get("bet")
+            .is_some_and(|bet| observed.get("bet") != Some(bet))
+    {
+        return Err("Displayed outcome differs from the proof: bet".into());
+    }
     Ok(true)
 }
 
@@ -803,7 +811,7 @@ fn match_receipt(proof: &Value, receipt: &Value) -> Result<&'static str, String>
             if terms["all_in"].as_bool() == Some(true) {
                 let cost = terms["cost"]
                     .as_i64()
-                    .filter(|cost| crate::scratch::FACE_VALUES.contains(cost))
+                    .filter(|cost| crate::scratch::valid_face(*cost))
                     .ok_or("Invalid scratch face value")?;
                 let balance = terms["expected_balance"]
                     .as_i64()

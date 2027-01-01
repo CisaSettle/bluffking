@@ -478,6 +478,7 @@ async fn persist_round<R: DealerRoom>(
         round.round_id,
         Some(round.session_id),
         round.has_bots,
+        false,
         &records,
     )
     .await
@@ -1309,6 +1310,7 @@ impl<R: DealerRoom> DealerTable<R> {
                 // A 大厅 public table seats strangers: its rounds are not private-room play.
                 private_room: self.private_room(),
                 session_id: Some(self.state().history_session_id),
+                edition: Uuid::nil(),
                 id: round.round_id,
                 room_code: self.saved.code.clone(),
                 ante: 0,

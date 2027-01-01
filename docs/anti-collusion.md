@@ -59,7 +59,7 @@ Three layers cover the same tables at different speeds:
 - **Cross-table network.** A player linked by the whipsaw pattern to more than one partner across more than one table is reported as a group, with a hub and edges. Sitting together or calling alone never creates a link.
 - **Regular groups.** Accounts that attend public tables together far more than turnover explains, across several days and changing opponents, are reported once as a group for review.
 
-A Hold'em hand is analysed when at least two humans were dealt in, including at tables that also seat bots: bot stacks and actions are used only to replay the hand, and every statistic is computed between humans (principle 8). Hands with a single human and engine-blind tables are outside the Hold'em behaviour analysis. Only the better-hand-fold detector reads hole cards, and its record is staff-only; the others read the public action record, stacks and server-side decision times.
+A Hold'em hand is analysed when at least two humans were dealt in, including at tables that also seat bots: bot stacks and actions are used only to replay the hand, and every statistic is computed between humans (principle 8). Hands with a single human are outside the Hold'em behaviour analysis. Engine-blind hands are loaded, since the public action record needs no hole cards, but they are stored without decision times or decision context. They currently count only towards how often the same accounts play together, and checks that read hole cards skip them. Two kinds of pattern check read hole cards, and their records are staff-only: better-hand folds, and backing off when one particular opponent holds strength they have not yet shown in the betting. Separate per-hand rules also read the cards of the single hand they judge. The others read the public action record, stacks and server-side decision times.
 
 ### 4.2 Zha Jin Hua (炸金花)
 
@@ -88,7 +88,7 @@ Timeout defaults and stake-limited bets are not counted as choices.
 ### 4.4 Tournaments
 
 - Tournament hands are replayed by the tournament engine into the same public-action form and run through the Hold'em detectors, partitioned by event, table, blind level, table size, remaining-field stage and stack-depth bucket.
-- A tournament seat requires a device location. Two entrants at the same table whose reported locations are close to each other are announced at the table and recorded as a staff case that holds no coordinates. Entrants connected from the same address or the same browser installation are checked while the event runs.
+- A tournament seat requires a device location. Two entrants at the same table whose reported locations are close to each other are announced at the table and recorded as a staff case that holds no coordinates. The case also counts what else ties the two accounts (device or browser values and uncrowded addresses both used in the last 30 days, registrations within ten minutes of each other); staff are paged only when it finds something, and a pair tied by location alone waits in the review queue. Entrants connected from the same address or the same browser installation are checked while the event runs.
 - An entrant who loses a whole stack unusually early is sent for review together with linked accounts.
 - These comparisons do not model ICM or bounty incentives. Tournament play has legitimate reasons to avoid confrontation near a pay jump, which is why these stay review leads.
 
@@ -107,7 +107,7 @@ Timeout defaults and stake-limited bets are not counted as choices.
 - **Solver agreement** is supplementary context only after the timing requirement is met. It is never standalone evidence.
 Built-in Shark advice is on by default in Hold’em, including all-human bean tables and tournaments. It can include reads on individual opponents based on play across tables. We also estimate flows across games from human net settlements, including multiway hands, hands with bots and losses from multiple new accounts to one recipient. We review unusual folds and chip movements in Hold’em and Short Deck and unusually regular decision times in Niuniu and Zha Jin Hua. Estimates and timing patterns are review leads only.
 
-- **Own-tool guard.** The site's separate solver, equity and coach tools refuse requests from an account, or a browser linked to an account, that is currently in a live hand. This is a block on assistance, not a penalty.
+- **Own tools.** The site's separate solver, equity and coach tools stay available during live hands and tournaments. Using them is allowed and creates no lead.
 - Nothing on the player's device is inspected.
 
 ### 4.7 Bean-transfer farming
@@ -115,9 +115,12 @@ Built-in Shark advice is on by default in Hold’em, including all-human bean ta
 A separate guard watches the economy rather than the table:
 
 - **Gift funnels.** Many fresh accounts with little or no play gifting to one recipient. The senders are acted on; the recipient is only reported, because gifts are unsolicited and anyone could otherwise get a player frozen by gifting to them.
-- **Settled heads-up tables.** One side losing repeatedly to the other. Results alone go to staff. Automatic action requires corroboration: both accounts on the same server-verified device, or, in Hold'em, the losing side's own actions being give-aways — folding with nothing to call after investing, or folding a large commitment when the recorded equity clearly justified the call. Bad calls, bluffs and lost showdowns never count. Gold bean tables and points tables are held to the same standard and counted separately. A points table has no ledger entries, so the two settled results in the game record stand in for them, and an account frozen over points play keeps its gold beans.
+- **Settled heads-up tables, gold beans and points alike.** One side losing repeatedly to the other within 7 days, over at least 10 hands and the amount threshold. Amounts are measured in the blinds or antes of each hand, so the same play reads the same at every table and in either currency; the two currencies are counted apart and never added together. Losing a lot is not penalized by itself, and results alone go to staff. Automatic action also needs one of these:
+  - The server has recorded both accounts on one qualifying device it signed, the link is recent and staff have not reset it: both are frozen permanently.
+  - In Hold'em, the losing side's own actions, in two kinds counted separately and never added together. Hands a single-hand rule already covers count in neither. Giveaway folds: in 10 of the latest 12 lost hands the player folded by hand with at least 20 big blinds committed, either with nothing to call, or after committing at least a third of the stack while the recorded equity clearly justified the call. Weak calls: in at least 10 of the latest lost hands (up to 60), and at least a fifth of them, the player called at least 20 big blinds without a pair or a draw while behind the opponent's hand and with less equity than the price required. Each such call must also pay at least a quarter of the effective pot immediately after calling, excluding any unmatched bet. When the amount given up in either kind also reaches the threshold, only the losing side is frozen permanently, and staff review the winner.
 - **Registration and referral farming.** Signup bursts on disposable email domains (static list, mail-exchanger lookup and behaviour-based confirmation), and referral clusters. Volume alone only alerts.
-- A warning-then-freeze ladder applies to confirmed transfer violations; staff can release any automatic action.
+- There is no general warning-first order. Each rule has its own action, and a corroborated heads-up gold bean transfer above is frozen permanently at once. Staff can release any automatic action.
+- What happens to assets after a permanent freeze is a separate policy, not part of any detector: accounts frozen permanently for collusion or prohibited transfers lose available gold beans and memberships, whether it happened at gold bean or points tables, except for hands played before that rule took effect and the standard Hold'em two-player pot concession rule.
 
 ## 5. Review and enforcement
 

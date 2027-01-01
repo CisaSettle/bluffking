@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 
 /// Symbols, in bet-button order: BAR, 77, star, watermelon, bell, mango, orange, apple.
 const SYMBOLS: usize = 8;
-/// Manual bets use the cabinet's two-digit meters.
-pub const MAX_SYMBOL_BET: i64 = 99;
+/// The most one symbol may carry; the eight together stake at most the same.
+pub const MAX_SYMBOL_BET: i64 = crate::MAX_ALL_IN_BEANS;
 /// One 大/小 guess stakes 1..=MAX_GUESS beans.
 pub const MAX_GUESS: i64 = 50_000;
 const LUCKY: u8 = 8;
@@ -67,29 +67,13 @@ pub enum Bet {
 pub fn stake(play: &Bet) -> Option<i64> {
     match play {
         Bet::Ring { bets } => {
-            if bets
-                .iter()
-                .any(|b| !(0..=crate::MAX_ALL_IN_BEANS).contains(b))
-            {
+            if bets.iter().any(|b| !(0..=MAX_SYMBOL_BET).contains(b)) {
                 return None;
             }
             let total = bets.iter().sum::<i64>();
-            if !(1..=crate::MAX_ALL_IN_BEANS).contains(&total) {
-                return None;
-            }
-            // Only the evenly distributed all-in can exceed the manual meters.
-            if bets.iter().any(|&b| b > MAX_SYMBOL_BET) {
-                let base = total / SYMBOLS as i64;
-                let extra = total % SYMBOLS as i64;
-                if bets
-                    .iter()
-                    .enumerate()
-                    .any(|(i, &b)| b != base + i64::from((i as i64) < extra))
-                {
-                    return None;
-                }
-            }
-            Some(total)
+            (1..=crate::MAX_ALL_IN_BEANS)
+                .contains(&total)
+                .then_some(total)
         }
         Bet::Guess { amount, .. } => Some(*amount).filter(|a| (1..=MAX_GUESS).contains(a)),
     }
@@ -185,7 +169,7 @@ const _: () = {
 };
 
 #[test]
-fn large_ring_stakes_require_an_even_split_and_respect_the_cap() {
+fn ring_stakes_are_free_per_symbol_and_respect_the_total_cap() {
     assert_eq!(
         stake(&Bet::Ring {
             bets: [12_500_000; 8]
@@ -206,8 +190,16 @@ fn large_ring_stakes_require_an_even_split_and_respect_the_cap() {
     );
     assert_eq!(
         stake(&Bet::Ring {
-            bets: [101, 99, 99, 99, 99, 99, 99, 99]
+            bets: [100_000_000, 0, 0, 0, 0, 0, 0, 0]
         }),
-        None
+        Some(100_000_000)
     );
+    for bets in [
+        [100_000_000, 1, 0, 0, 0, 0, 0, 0],
+        [100_000_001, 0, 0, 0, 0, 0, 0, 0],
+        [-1, 2, 0, 0, 0, 0, 0, 0],
+        [0; 8],
+    ] {
+        assert_eq!(stake(&Bet::Ring { bets }), None);
+    }
 }

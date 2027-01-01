@@ -12,7 +12,13 @@ use serde_json::{json, Value};
 pub const MAX_BATCH_CARDS: usize = 1_000;
 /// Default face value for the lottery catalog.
 pub const COST: i64 = 1;
-pub const FACE_VALUES: [i64; 4] = [COST, 10, 100, 1_000];
+/// The most one card may cost. Prizes are multiples of the face value.
+pub const MAX_FACE_VALUE: i64 = crate::MAX_ALL_IN_BEANS;
+
+/// A card's face value is any whole number of beans up to [`MAX_FACE_VALUE`].
+pub fn valid_face(cost: i64) -> bool {
+    (COST..=MAX_FACE_VALUE).contains(&cost)
+}
 
 /// Number-match prize per spot showing the lucky number, in multiples of the face value. Each spot matches with probability 1/30: return 21/30 = 70%.
 pub const PRIZES: [i64; 6] = [1, 1, 2, 2, 5, 10];
@@ -55,7 +61,7 @@ pub fn rewards(
     version: u8,
 ) -> Result<Vec<Option<Reward>>, String> {
     if reveal.commitment.game != "scratch"
-        || !FACE_VALUES.contains(&cost)
+        || !valid_face(cost)
         || !(1..=MAX_BATCH_CARDS).contains(&count)
         || version != REWARD_VERSION
     {
@@ -95,7 +101,7 @@ pub struct Card {
 
 /// The same award calculation is used by the server and independent verifier.
 pub fn payout(cost: i64, lucky: i16, numbers: &[i16; 6]) -> Result<(i64, i16), String> {
-    if !FACE_VALUES.contains(&cost)
+    if !valid_face(cost)
         || !(1..=30).contains(&lucky)
         || numbers.iter().any(|number| !(1..=30).contains(number))
     {
@@ -139,7 +145,7 @@ fn generate_cards(
     if reveal.commitment.game != "scratch" {
         return Err("scratch proof has a different game".into());
     }
-    if !FACE_VALUES.contains(&cost) || !(1..=MAX_BATCH_CARDS).contains(&count) {
+    if !valid_face(cost) || !(1..=MAX_BATCH_CARDS).contains(&count) {
         return Err("invalid scratch purchase".into());
     }
     let mut entropy = reveal.entropy()?;
@@ -244,7 +250,7 @@ mod tests {
                 server_seed: seed.clone(),
                 client_seed: seed.clone(),
             };
-            for cost in FACE_VALUES {
+            for cost in [COST, 10, 37, 100, 1_000, MAX_FACE_VALUE] {
                 assert_eq!(payout(cost, 4, &[4; 6]).unwrap(), (21 * cost, 6));
                 assert_eq!(
                     rewards(&reveal, cost, 1, REWARD_VERSION).unwrap(),
@@ -261,7 +267,8 @@ mod tests {
                     rewards(&reveal, COST, count, REWARD_VERSION).unwrap()
                 );
             }
-            assert!(generate(&reveal, 2, 1).is_err());
+            assert!(generate(&reveal, 0, 1).is_err());
+            assert!(generate(&reveal, MAX_FACE_VALUE + 1, 1).is_err());
         }
     }
 }
