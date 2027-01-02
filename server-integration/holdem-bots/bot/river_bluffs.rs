@@ -545,7 +545,7 @@ mod tests {
         let decision = |seat, size, n, bluffs| {
             let mut rng = StdRng::seed_from_u64(1);
             let mut ctx = opening(&mut rng, &board, &seats);
-            ctx.hole = HoleCards::new(parse_card("8d").unwrap(), parse_card("6c").unwrap());
+            ctx.hole = HoleCards::new(parse_card("2d").unwrap(), parse_card("6c").unwrap());
             ctx.can_raise = false;
             ctx.to_call = Chips(200);
             ctx.pot = Chips(300);

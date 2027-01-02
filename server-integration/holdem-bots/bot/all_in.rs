@@ -255,11 +255,25 @@ struct ShoveFloor {
 /// street-by-street narrowing read a river shove as near-nuts, and bots folded
 /// 72% against below-median shoves where 60% breaks even, paying every river
 /// bluff.
+///
+/// With one opponent left the split does not depend on the size: on 1,408
+/// prod river shoves (2026-12-18..2027-01-01) the two lower bands held 68% up
+/// to half the pot, 68% up to the pot, 69% up to twice the pot and 69%
+/// beyond, and the same in both halves of the sample. A discount for size had
+/// the largest shoves at 2% weak, and the Shark folded to 93% of them.
 const RIVER_SHOVE: ShoveFloor = ShoveFloor {
     air: 0.27,
     mid: 0.37,
     draws: [0.0; 2],
+    size_discount: false,
+};
+
+/// With more players still in, the same calls on real cards did not beat
+/// their price (43 replayed decisions, equity 30% at a price of 32%), so a
+/// large shove keeps the narrower range.
+const RIVER_SHOVE_MULTIWAY: ShoveFloor = ShoveFloor {
     size_discount: true,
+    ..RIVER_SHOVE
 };
 
 /// Measured on 579 prod human turn shoves that left a bot heads-up
@@ -318,8 +332,8 @@ fn shove_bands(floor: &ShoveFloor, pressure: f64, pot_fraction: f64) -> (f64, f6
     } else {
         0.0
     };
-    // The pooled river sample anchors small shoves. As the wager grows, the
-    // betting line must carry more weight than an unconditional floor.
+    // Where the sample does not show the split at every size, the betting line
+    // carries more weight than an unconditional floor as the wager grows.
     let size_discount = if floor.size_discount {
         (2.0 * pot_fraction).max(1.0).powf(-1.5)
     } else {
@@ -477,7 +491,8 @@ fn pools(
             let over_wager = last.is_some_and(|i| history[i].to_call_before > 0);
             let shove_floor = match ctx.street {
                 _ if !shoved_now => None,
-                Street::River => Some(RIVER_SHOVE),
+                Street::River if ctx.table.live_opponents(ctx.seat) == Some(1) => Some(RIVER_SHOVE),
+                Street::River => Some(RIVER_SHOVE_MULTIWAY),
                 Street::Turn if heads_up && over_wager => Some(TURN_RESHOVE),
                 Street::Turn if heads_up => Some(TURN_SHOVE),
                 Street::Flop if heads_up && over_wager => Some(FLOP_RESHOVE),
@@ -1603,6 +1618,10 @@ mod reach_tests {
         for hole in [["Kd", "Qd"], ["9s", "8s"], ["Ad", "Jd"]] {
             assert_eq!(answer(500, 1000, hole), answer(200, 0, hole), "{hole:?}");
         }
+        // A shove of twice the pot holds the same share of weaker hands as a
+        // small one, so top pair calls it. Ace high still folds.
+        assert!(answer(200, 0, ["Kd", "Qd"]).1 > 0.0);
+        assert!(answer(200, 0, ["Ad", "Jd"]).1 < 0.0);
     }
 
     #[test]
@@ -2254,7 +2273,7 @@ mod reach_tests {
     }
 
     #[test]
-    fn deep_river_overbet_replay_folds_two_pair_and_prices_the_nuts() {
+    fn deep_river_overbet_replay_folds_ace_high_and_calls_two_pair_and_the_nuts() {
         use engine::PlayerAction::*;
 
         // Nine dealt seats, two remaining after a flop raise and turn bet.
@@ -2362,8 +2381,8 @@ mod reach_tests {
                 ctx.last_aggressor_seat = Some(0);
                 ctx.all_in_public = Some(public);
                 ctx.hole = HoleCards::new(
-                    Card::new(Rank::King, Suit::Spades),
-                    Card::new(Rank::Four, Suit::Spades),
+                    Card::new(Rank::Ace, Suit::Spades),
+                    Card::new(Rank::Three, Suit::Spades),
                 );
                 assert_eq!(ctx.to_call.0, 2_893_031);
                 let stats = std::collections::HashMap::new();
@@ -2375,6 +2394,13 @@ mod reach_tests {
                 assert!(evidence.call_minus_fold < 0.0);
                 assert!(evidence.squid_call_minus_fold.unwrap().is_finite());
                 assert!(evidence.preflop_shove_width.is_none());
+                // Two pair beats the weaker two bands, which hold most river
+                // shoves of every size and depth.
+                ctx.hole = HoleCards::new(
+                    Card::new(Rank::King, Suit::Spades),
+                    Card::new(Rank::Four, Suit::Spades),
+                );
+                assert_eq!(defend(ctx, &model), Some(Call));
                 ctx.hole = HoleCards::new(
                     Card::new(Rank::Ace, Suit::Clubs),
                     Card::new(Rank::Queen, Suit::Clubs),

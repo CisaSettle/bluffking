@@ -751,12 +751,13 @@ fn strong_one_pair_leads_into_two_opponents_without_the_initiative() {
     // A weak kicker and a second pair keep checking.
     assert_eq!(leads(["Kc", "7h"], &plain), 0);
     assert_eq!(leads(["9c", "Ah"], &plain), 0);
-    // Humans who answer the bots' opening bets and win switch the lead off.
-    // The read stops one settled wager short of -1; the lead is off there.
+    // Humans who answer the bots' opening bets and win do not stop the flop
+    // lead: the read never counts the calls they lose.
     let floor = -(1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE);
-    assert_eq!(leads(["Kc", "Qh"], &|ctx| ctx.open_pressure = floor), 0);
-    let half = leads(["Kc", "Qh"], &|ctx| ctx.open_pressure = floor / 2.0);
-    assert!((60..110).contains(&half), "{half}");
+    assert_eq!(
+        leads(["Kc", "Qh"], &|ctx| ctx.open_pressure = floor),
+        top_pair
+    );
     // Not on a paired board, heads-up, into an all-in or for another persona.
     assert_eq!(leads(["Kc", "Qh"], &|ctx| ctx.num_active = 3), top_pair);
     let heads_up = [seats[0], seats[1]];
@@ -871,4 +872,135 @@ fn two_pair_bets_most_rivers_before_the_last_seat_of_a_multiway_pot() {
     // Fully answered and beaten, the river is back at the persona frequency.
     let answered = bets(-(1.0 - crate::bot_adapt::SINGLE_LINE_UPDATE));
     assert!((230..290).contains(&answered), "{answered}");
+}
+
+#[test]
+fn turn_value_leads_shrink_as_a_player_keeps_calling_them_and_winning() {
+    use crate::bot::adapt::{self, BotResult, HumanResult};
+    use engine::{PlayerId, StreetActionFact};
+    let board = |turn: Option<&str>| BoardCards {
+        flop: Some(["Ks", "9d", "5h"].map(|c| parse_card(c).unwrap())),
+        turn: turn.map(|c| parse_card(c).unwrap()),
+        river: None,
+    };
+    let boards = [
+        (Street::Flop, board(None)),
+        (Street::Turn, board(Some("3c"))),
+    ];
+    let seats = [0, 1, 2].map(|seat| SeatPublic {
+        seat,
+        stack: 200,
+        ..Default::default()
+    });
+    let caller = uuid::Uuid::new_v4();
+    // One settled pot: the bot (1) leads 10 into 20, the human (2) calls,
+    // the third player folds and `human_wins` decides the showdown.
+    let settle = |street: Street, human_wins: bool| {
+        let fact = |id, action, call: bool, put: u32| StreetActionFact {
+            player_id: PlayerId(id),
+            action,
+            amount: Chips(put),
+            committed_to: Chips(put),
+            stack_before: Chips(190),
+            stack_after: Chips(190 - put),
+            to_call_before: Chips(if call { 10 } else { 0 }),
+            pot_before: Chips(20),
+            increased_bet: !call,
+            full_raise: !call,
+        };
+        let bet = PlayerAction::Raise { amount: Chips(10) };
+        let (bot_end, human_end) = if human_wins { (180, 220) } else { (220, 180) };
+        adapt::observe_hand(
+            false,
+            (1, 2),
+            &[(
+                street,
+                vec![
+                    fact(1, bet, false, 10),
+                    fact(2, PlayerAction::Call, true, 10),
+                    fact(3, PlayerAction::Fold, true, 0),
+                ],
+            )],
+            &[1, 2, 3].map(PlayerId),
+            |id| (id == PlayerId(1)).then_some(false),
+            [HumanResult {
+                player: PlayerId(2),
+                user: caller,
+                start: 200,
+                end: human_end,
+                awarded: if human_wins { 40 } else { 0 },
+                luck: 0.0,
+                token: 0.0,
+                mushroom_prize: 0,
+                bluff: false,
+                shown: None,
+            }],
+            [BotResult {
+                player: PlayerId(1),
+                start: 200,
+                end: bot_end,
+                awarded: if human_wins { 0 } else { 40 },
+                luck: 0.0,
+                token: 0.0,
+            }],
+        );
+    };
+    let read = |street, user| {
+        adapt::opening_pressure(
+            |line, user| adapt::player_pressure(BotPersona::Shark, false, false, line, user),
+            street,
+            Some(user),
+        )
+    };
+    let leads = |index: usize| {
+        let (street, board) = &boards[index];
+        let pressure = read(*street, caller);
+        (0..200)
+            .filter(|&seed| {
+                let mut rng = StdRng::seed_from_u64(seed);
+                let mut ctx = opening(&mut rng, board, &seats);
+                ctx.plain_cash = false;
+                ctx.street = *street;
+                ctx.pot = Chips(20);
+                ctx.num_active = 3;
+                ctx.open_pressure = pressure;
+                ctx.hole = HoleCards::new(parse_card("Kc").unwrap(), parse_card("Qh").unwrap());
+                matches!(
+                    table_decision(&mut ctx, None).0,
+                    PlayerAction::Raise { .. } | PlayerAction::AllIn
+                )
+            })
+            .count()
+    };
+    let (flop, turn) = (leads(0), leads(1));
+    for plain in [flop, turn] {
+        assert!((150..190).contains(&plain), "{plain}");
+    }
+    // Calls the bot wins are what a value lead is for.
+    for _ in 0..12 {
+        settle(Street::Turn, false);
+    }
+    assert_eq!(leads(1), turn);
+    // Two lost leads stay within the read's margin; more of them show.
+    for _ in 0..2 {
+        settle(Street::Turn, true);
+    }
+    assert_eq!((read(Street::Turn, caller), leads(1)), (0.0, turn));
+    let mut trail = vec![turn];
+    for rounds in [2, 2, 8] {
+        for _ in 0..rounds {
+            settle(Street::Turn, true);
+        }
+        assert!(read(Street::Turn, caller) < 0.0);
+        trail.push(leads(1));
+    }
+    assert!(trail.is_sorted_by(|a, b| a > b), "{trail:?}");
+    assert_eq!(trail[3], 0, "{trail:?}");
+    // Nobody else's turn moves, and the flop lead stays through its own read.
+    assert_eq!(read(Street::Turn, uuid::Uuid::new_v4()), 0.0);
+    for _ in 0..14 {
+        settle(Street::Flop, true);
+    }
+    assert!(read(Street::Flop, caller) < -0.6);
+    assert_eq!(leads(0), flop);
 }

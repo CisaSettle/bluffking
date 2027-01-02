@@ -1170,8 +1170,14 @@ fn field_seldom_opens(ctx: &DecisionContext<'_>) -> bool {
 /// and a jack or better kicker, and on the turn 13 BB with that top pair.
 /// Weaker top pairs and every river one pair did not pay and stay checked.
 ///
-/// The lead fades with a negative opening pressure ([`value_lead_fade`]): the
-/// humans in the pot have been answering the bots' opening bets and winning.
+/// The turn lead fades with a negative opening pressure ([`value_lead_fade`]):
+/// the humans in the pot have been answering the bots' opening bets and
+/// winning. The flop lead does not. That read counts the calls a player wins
+/// and never the ones it loses, so a player who pays value bets off reaches
+/// the floor too. Priced as above on 124,569 recorded hands (2026-12-18 to
+/// 2027-01-01), the flop lead gained 0.23 pots at a read of -0.35 or lower
+/// (95% interval 0.18 to 0.31, 353 spots) and 0.30 without one; on the turn
+/// the gain at such a read was 0.04 (-0.11 to 0.33, 29 spots).
 pub(super) fn shark_multiway_value_lead(
     ctx: &mut DecisionContext<'_>,
     made: MadeHand,
@@ -1207,7 +1213,11 @@ pub(super) fn shark_multiway_value_lead(
     if !strong {
         return None;
     }
-    let fade = value_lead_fade(ctx.open_pressure);
+    let fade = if ctx.street == Street::Flop {
+        1.0
+    } else {
+        value_lead_fade(ctx.open_pressure)
+    };
     // The checks kept back are there to be bet into. Against a field that
     // seldom bets when checked to they only give a free card: after such a
     // check the same hands won 11 BB less a hand with top pair and nothing
